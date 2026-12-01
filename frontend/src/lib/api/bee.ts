@@ -1,4 +1,151 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '@/lib/axios';
+import { useIsBeeAllowed } from '@/lib/useIsBeeAllowed';
+import { toast } from '@/ui-kit/components/ui/sonner';
+import type { PreviewJob, PreviewJobTypeMeta } from '@/lib/bee/previewJobPicker';
+
+export const BEE_STATUS_KEY = ['bee', 'status'] as const;
+export const BEE_ACTIVATION_PREVIEW_KEY = ['bee', 'activation-preview'] as const;
+
+export interface BeeOnOff {
+  isActive: boolean;
+  isSetUp: boolean;
+}
+
+export type BeeBacklogChoice = 'call' | 'skip';
+
+export interface BeeActivationPreview {
+  eligibleCustomers: number;
+  excludedCustomers: number;
+  backlogCustomers: number;
+  activeNumbers: number;
+  firstCallAt: string | null;
+}
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+function beeSwitchErrorText(err: unknown, fallback: string): string {
+  const data = (err as { response?: { data?: { error?: unknown; message?: unknown } } })?.response?.data;
+  if (typeof data?.error === 'string' && data.error.trim() !== '') return data.error;
+  if (typeof data?.message === 'string' && data.message.trim() !== '') return data.message;
+  return fallback;
+}
+
+export function useBeeStatus({ enabled = true }: { enabled?: boolean } = {}) {
+  const allowed = useIsBeeAllowed();
+  return useQuery<BeeOnOff>({
+    queryKey: BEE_STATUS_KEY,
+    queryFn: async () => {
+      const r = await api.get('/api/ai-farm/bee/status', { silentErrors: true });
+      if (typeof r.data?.isActive !== 'boolean' || typeof r.data?.isSetUp !== 'boolean') {
+        throw new Error('Unexpected Bee status');
+      }
+      return { isActive: r.data.isActive, isSetUp: r.data.isSetUp };
+    },
+    enabled: allowed && enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useBeeActivationPreview({ enabled = true }: { enabled?: boolean } = {}) {
+  const allowed = useIsBeeAllowed();
+  return useQuery<BeeActivationPreview>({
+    queryKey: BEE_ACTIVATION_PREVIEW_KEY,
+    queryFn: async () => {
+      const r = await api.get('/api/ai-farm/bee/activation-preview', { silentErrors: true });
+      const d = r.data ?? {};
+      if (
+        ![d.eligibleCustomers, d.excludedCustomers, d.backlogCustomers, d.activeNumbers].every(isCount) ||
+        (d.firstCallAt !== null && typeof d.firstCallAt !== 'string')
+      ) {
+        throw new Error('Unexpected Bee activation review');
+      }
+      return {
+        eligibleCustomers: d.eligibleCustomers,
+        excludedCustomers: d.excludedCustomers,
+        backlogCustomers: d.backlogCustomers,
+        activeNumbers: d.activeNumbers,
+        firstCallAt: d.firstCallAt,
+      };
+    },
+    enabled: allowed && enabled,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useSetBeeActive() {
+  const qc = useQueryClient();
+  return useMutation<BeeOnOff, unknown, boolean, { previous: BeeOnOff | undefined }>({
+    mutationFn: async (isActive) => {
+      const payload = isActive ? { isActive: true, backlog: 'call' as const } : { isActive: false };
+      const r = await api.put('/api/ai-farm/bee/status', payload, { silentErrors: true });
+      if (typeof r.data?.isActive !== 'boolean' || typeof r.data?.isSetUp !== 'boolean') {
+        throw new Error('Unexpected Bee status');
+      }
+      return { isActive: r.data.isActive, isSetUp: r.data.isSetUp };
+    },
+    onMutate: async (isActive) => {
+      await qc.cancelQueries({ queryKey: BEE_STATUS_KEY });
+      const previous = qc.getQueryData<BeeOnOff>(BEE_STATUS_KEY);
+      qc.setQueryData<BeeOnOff>(BEE_STATUS_KEY, { isActive, isSetUp: previous?.isSetUp ?? false });
+      return { previous };
+    },
+    onError: (err, isActive, context) => {
+      if (context?.previous) {
+        qc.setQueryData<BeeOnOff>(BEE_STATUS_KEY, context.previous);
+      }
+      toast.error(
+        beeSwitchErrorText(
+          err,
+          isActive ? 'Could not activate Bee. Try again later.' : 'Could not deactivate Bee. Try again later.'
+        )
+      );
+    },
+    onSuccess: (data) => {
+      qc.setQueryData<BeeOnOff>(BEE_STATUS_KEY, data);
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: BEE_STATUS_KEY });
+      qc.invalidateQueries({ queryKey: ['bee', 'settings'] });
+      qc.invalidateQueries({ queryKey: ['bee', 'queue'] });
+      qc.invalidateQueries({ queryKey: ['bee', 'metrics'] });
+    },
+  });
+}
+
+export function useActivateBee() {
+  const qc = useQueryClient();
+  return useMutation<BeeOnOff, unknown, { backlog: BeeBacklogChoice; settingsVersion?: string }>({
+    mutationFn: async ({ backlog, settingsVersion }) => {
+      const r = await api.put(
+        '/api/ai-farm/bee/status',
+        { isActive: true, backlog, ...(settingsVersion ? { settingsVersion } : {}) },
+        { silentErrors: true }
+      );
+      if (typeof r.data?.isActive !== 'boolean' || typeof r.data?.isSetUp !== 'boolean') {
+        throw new Error('Unexpected Bee status');
+      }
+      return { isActive: r.data.isActive, isSetUp: r.data.isSetUp };
+    },
+    onSuccess: (data) => {
+      qc.setQueryData<BeeOnOff>(BEE_STATUS_KEY, data);
+    },
+    onError: (err) => {
+      toast.error(beeSwitchErrorText(err, 'Could not activate Bee. Try again later.'));
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: BEE_STATUS_KEY });
+      qc.invalidateQueries({ queryKey: ['bee', 'settings'] });
+      qc.invalidateQueries({ queryKey: BEE_ACTIVATION_PREVIEW_KEY });
+      qc.invalidateQueries({ queryKey: ['bee', 'queue'] });
+      qc.invalidateQueries({ queryKey: ['bee', 'metrics'] });
+    },
+  });
+}
 
 export interface BeeFunnelData {
   queued: number;
@@ -75,6 +222,46 @@ export interface BeeRecentCallItem {
   audio_url?: string;
 }
 
+export interface BeeOwnerAnalytics {
+  valueVsCostByDay: Array<{
+    date: string;
+    dayLabel: string;
+    pipelineValue: number;
+    callCost: number;
+  }>;
+  outcomeBuckets: {
+    opportunities: number;
+    needsFollowUp: number;
+    noConnect: number;
+    closed: number;
+  };
+  reachHeatmap: Array<{
+    day: string;
+    hour: number;
+    dialed: number;
+    reached: number;
+    reachRate: number;
+  }>;
+  declineReasons: Array<{
+    reason: string;
+    count: number;
+    pct: number;
+  }>;
+  performanceByJobType: Array<{
+    name: string;
+    dialed: number;
+    reached: number;
+    opportunities: number;
+    reachRate: number;
+    opportunityRate: number;
+  }>;
+  expiringPipeline: Array<{
+    window: string;
+    count: number;
+    estimatedValue: number;
+  }>;
+}
+
 export interface BeeMetricsResponse {
   ok: boolean;
   isActive: boolean;
@@ -99,6 +286,7 @@ export interface BeeMetricsResponse {
   };
   funnel?: BeeFunnelData;
   callsPerDay?: BeeCallsPerDayItem[];
+  ownerAnalytics?: BeeOwnerAnalytics;
   needsHuman?: BeeNeedsHumanItem[];
   upcomingExpirations?: BeeUpcomingExpirationItem[];
   recentCalls?: BeeRecentCallItem[];
@@ -325,6 +513,7 @@ export interface BeeAgentsResponse {
   availableNumbers?: BeeAvailablePhoneNumber[];
   sampleJobs?: BeeSampleJobContext[];
   companyName?: string;
+  agentLimit?: number;
   masterPromptTemplate?: string;
 }
 
@@ -408,6 +597,7 @@ export interface BeeSettingsItem {
   voice_provider_api_key?: string;
   job_type_warranties?: JobTypeWarrantyItem[];
   setup_config?: Record<string, any>;
+  updated_at?: string;
 }
 
 export const beeApi = {
@@ -444,6 +634,21 @@ export const beeApi = {
         offset: number;
         limit: number;
       }>('/api/ai-farm/bee/sample-jobs', { params })
+      .then((r) => r.data),
+  getPreviewJobs: () =>
+    api
+      .get<{
+        ok: boolean;
+        jobTypes: PreviewJobTypeMeta[];
+        jobs: PreviewJob[];
+      }>('/api/ai-farm/bee/preview-jobs')
+      .then((r) => r.data),
+  searchPreviewJobs: (params: { q: string; limit?: number }) =>
+    api
+      .get<{
+        ok: boolean;
+        jobs: PreviewJob[];
+      }>('/api/ai-farm/bee/jobs/search', { params })
       .then((r) => r.data),
   createAgent: (data: Partial<BeeAgentItem>) =>
     api.post<{ ok: boolean; agent: BeeAgentItem; engineSync?: any }>('/api/ai-farm/bee/agents', data).then((r) => r.data),

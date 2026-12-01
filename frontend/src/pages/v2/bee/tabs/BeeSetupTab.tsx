@@ -55,6 +55,41 @@ import { SelectField } from '@/ui-kit/components/form/selectField';
 import { TimeCombobox } from '@/components/form/TimeCombobox';
 import { DateTimePicker } from '@/components/form/DateTimePicker';
 import { formatPhone, formatPhoneInput, formatSnakeCase } from '@/lib/utils';
+import { BeeScriptEditor, type ScriptVariableOption } from '../components/BeeScriptEditor';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from '@/ui-kit/components/ui/sonner';
+import { useAgentStatus, useAgentDeactivateControl } from '@/lib/ai-center/agentStatus';
+import { DeactivateConfirm } from '@/components/ai-center/AgentControls';
+import {
+  BEE_ACTIVATION_PREVIEW_KEY,
+  useActivateBee,
+  useBeeActivationPreview,
+  type BeeBacklogChoice,
+} from '@/lib/api/bee';
+
+const MISSED_CALL_VARIABLES: ScriptVariableOption[] = [
+  { key: 'first_name', label: 'Customer first name', group: 'Customer', example: 'Umer' },
+  { key: 'last_name', label: 'Customer last name', group: 'Customer', example: 'Nasir' },
+  { key: 'customer_name', label: 'Customer full name', group: 'Customer', example: 'Umer Nasir' },
+  { key: 'customer_email', label: 'Customer email', group: 'Customer', example: 'umer@example.com' },
+  { key: 'customer_phone', label: 'Customer phone', group: 'Customer', example: '+1 (555) 234-5678' },
+  { key: 'job_number', label: 'Job number', group: 'Job', example: 'J00187' },
+  { key: 'job_type', label: 'Job type', group: 'Job', example: 'HVAC Service' },
+  { key: 'service_address', label: 'Service address', group: 'Job', example: '14 Garden Road' },
+  { key: 'completed_date', label: 'Completed date', group: 'Job', example: 'March 4' },
+  { key: 'assigned_team', label: 'Assigned team', group: 'Job', example: 'Dave Tech' },
+  { key: 'warranty_end_date', label: 'Warranty end date', group: 'Warranty', example: 'December 2' },
+  { key: 'company', label: 'Company name', group: 'Company', example: 'ServWave' },
+];
+
+const FOLLOWUP_TASK_VARIABLES: ScriptVariableOption[] = [
+  { key: 'outcome', label: 'Call outcome', group: 'Call', example: 'Callback Requested' },
+  { key: 'customer_name', label: 'Customer full name', group: 'Customer', example: 'Umer Nasir' },
+  { key: 'customer_phone', label: 'Customer phone', group: 'Customer', example: '+1 (555) 234-5678' },
+  { key: 'job_number', label: 'Job number', group: 'Job', example: 'J00187' },
+  { key: 'summary', label: 'AI follow-up summary', group: 'Call', example: 'Customer asked for a callback tomorrow' },
+  { key: 'call_log_id', label: 'Call log ID', group: 'Call', example: 'cl_9f8a21' },
+];
 import {
   Dialog,
   DialogContent,
@@ -121,14 +156,22 @@ export const BeeSetupTab: React.FC = () => {
     loadJobTypeWarranties, 
     saveJobTypeWarranties,
     testCall,
-    toggleMasterStatus,
-    metrics,
     plans,
     loadPlans,
     setActiveTab,
     setupDone: storeSetupDone,
     setSetupDone: setStoreSetupDone,
   } = useBeeStore();
+
+  const qc = useQueryClient();
+  const agentStatus = useAgentStatus('bee');
+  const deactivateControl = useAgentDeactivateControl('bee');
+  const activateBee = useActivateBee();
+
+  const [isReviewOpen, setIsReviewOpen] = useState(false);
+  const [backlogChoice, setBacklogChoice] = useState<BeeBacklogChoice>('call');
+  const [preparingActivate, setPreparingActivate] = useState(false);
+  const previewQuery = useBeeActivationPreview({ enabled: isReviewOpen });
 
   const { data: org } = useOrganization();
   const { data: assignableUsers = [] } = useAssignableUsers({ purpose: 'directory' });
@@ -254,7 +297,6 @@ export const BeeSetupTab: React.FC = () => {
   const [launchMode, setLaunchMode] = useState('Start now');
   const [scheduledStartDateTime, setScheduledStartDateTime] = useState('');
   const [isDeactivateModalOpen, setIsDeactivateModalOpen] = useState(false);
-  const [isDeactivating, setIsDeactivating] = useState(false);
   
   const [setupDone, setSetupDone] = useState<number[]>(() => {
     if (settings?.setup_config?.setupDone && Array.isArray(settings.setup_config.setupDone)) {
@@ -649,7 +691,7 @@ export const BeeSetupTab: React.FC = () => {
   ];
 
   const allReadinessGreen = readinessItems.every((r) => r.ok);
-  const isLive = Boolean(metrics?.isActive ?? settings?.is_active);
+  const isLive = agentStatus.status === 'active';
 
   // Setup Step List with dynamic summaries (7 consolidated steps)
   const SETUP_STEPS = useMemo(() => [
@@ -703,7 +745,8 @@ export const BeeSetupTab: React.FC = () => {
   ]);
 
   // Save full configuration
-  const handleSaveAll = async (nextStepIndex?: number) => {
+  const handleSaveAll = async (nextStepIndex?: number): Promise<boolean> => {
+    if (activateBee.isPending) return false;
     try {
       setIsSaving(true);
 
@@ -723,11 +766,13 @@ export const BeeSetupTab: React.FC = () => {
             })
           : undefined;
 
-      // Mark current step as completed in setupDone
+      // Mark current step as completed in setupDone (strictly 7 slots)
       let updatedDone = [...setupDone];
-      while (updatedDone.length < 8) updatedDone.push(0);
-      updatedDone = updatedDone.slice(0, 8);
-      updatedDone[currentStep] = 1;
+      while (updatedDone.length < 7) updatedDone.push(0);
+      updatedDone = updatedDone.slice(0, 7);
+      if (currentStep >= 0 && currentStep < 7) {
+        updatedDone[currentStep] = 1;
+      }
       setSetupDone(updatedDone);
       setStoreSetupDone(updatedDone);
 
@@ -788,8 +833,11 @@ export const BeeSetupTab: React.FC = () => {
       if (nextStepIndex !== undefined && nextStepIndex >= 0 && nextStepIndex < SETUP_STEPS.length) {
         setCurrentStep(nextStepIndex);
       }
-    } catch (err) {
-      console.error('Failed to save Bee settings:', err);
+      return true;
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || err?.message || 'Failed to save Bee settings';
+      toast.error(msg);
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -803,36 +851,50 @@ export const BeeSetupTab: React.FC = () => {
       await testCall(testPhoneNumber, defaultAgentId || undefined);
       setTestPassed(true);
       let updatedDone = [...setupDone];
-      while (updatedDone.length < 8) updatedDone.push(0);
-      updatedDone = updatedDone.slice(0, 8);
-      updatedDone[7] = 1;
+      while (updatedDone.length < SETUP_STEPS.length) updatedDone.push(0);
+      updatedDone = updatedDone.slice(0, SETUP_STEPS.length);
+      updatedDone[SETUP_STEPS.length - 1] = 1;
       setSetupDone(updatedDone);
       setStoreSetupDone(updatedDone);
       setIsSavedToast(true);
       setTimeout(() => setIsSavedToast(false), 3500);
-    } catch (err) {
-      console.error('Test call failed:', err);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || err?.message || 'Test call failed');
     } finally {
       setIsTestCalling(false);
     }
   };
 
-  // Activate or Deactivate Bee strictly from Test & go live tab
+  // Activate or Deactivate Bee strictly from Test & go live tab (after saving + review)
   const handleActivateBee = async () => {
-    if (currentStep !== 7 || !allReadinessGreen) return;
-    await handleSaveAll();
-    await toggleMasterStatus(true);
+    if (currentStep !== SETUP_STEPS.length - 1 || !allReadinessGreen || preparingActivate || activateBee.isPending) {
+      return;
+    }
+    setPreparingActivate(true);
+    const saved = await handleSaveAll();
+    setPreparingActivate(false);
+    if (!saved) return;
+
+    setBacklogChoice('call');
+    void qc.resetQueries({ queryKey: BEE_ACTIVATION_PREVIEW_KEY, exact: true });
+    setIsReviewOpen(true);
   };
 
-  const handleConfirmDeactivate = async () => {
-    try {
-      setIsDeactivating(true);
-      await toggleMasterStatus(false);
-      setIsDeactivateModalOpen(false);
-      setCurrentStep(0);
-    } finally {
-      setIsDeactivating(false);
-    }
+  const handleConfirmActivate = () => {
+    if (!previewQuery.data || previewQuery.isFetching || activateBee.isPending) return;
+    activateBee.mutate(
+      { backlog: backlogChoice, settingsVersion: settings?.updated_at },
+      {
+        onSuccess: () => {
+          setIsReviewOpen(false);
+        },
+      }
+    );
+  };
+
+  const handleConfirmDeactivate = () => {
+    setIsDeactivateModalOpen(false);
+    deactivateControl.setActive?.(false);
   };
 
   return (
@@ -1399,40 +1461,29 @@ export const BeeSetupTab: React.FC = () => {
                                 Insert variables in curly brackets to automatically inject job and customer details for each missed call:
                               </p>
                               <div className="space-y-1 text-[11px] border-t border-border/50 pt-1.5">
-                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{first_name}'}</code> - Customer's first name</div>
-                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{last_name}'}</code> - Customer's last name</div>
+                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{first_name}'}</code> / <code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{last_name}'}</code> - Customer name</div>
+                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{customer_phone}'}</code> / <code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{customer_email}'}</code> - Contact info</div>
+                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{job_number}'}</code> / <code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{job_type}'}</code> - Job details</div>
+                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{service_address}'}</code> / <code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{completed_date}'}</code> - Visit details</div>
                                 <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{company}'}</code> - Your business name</div>
-                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{job_type}'}</code> - Completed job type (e.g. Garage Door Installation)</div>
-                                <div><code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{caller_id}'}</code> - Dedicated phone number Bee called from</div>
                               </div>
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
                       </div>
 
-                      <Textarea
-                        rows={3}
+                      <BeeScriptEditor
                         value={missedCallText}
-                        onChange={(e) => setMissedCallText(e.target.value)}
+                        onChange={setMissedCallText}
                         placeholder="Hi {first_name}, this is Bee from {company} following up on your recent {job_type} service..."
-                        className="resize-none text-xs"
+                        rows={3}
+                        variables={MISSED_CALL_VARIABLES}
+                        braceStyle="single"
+                        buttonLabel="Insert variable"
                       />
 
-                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <div className="text-[11px] text-muted-foreground">
                         <span>Sent automatically after an unanswered call attempt.</span>
-                        <div className="flex items-center gap-1.5">
-                          {['{first_name}', '{company}', '{job_type}', '{caller_id}'].map((v) => (
-                            <button
-                              key={v}
-                              type="button"
-                              onClick={() => setMissedCallText((prev) => prev ? `${prev} ${v}` : v)}
-                              className="px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-[10px] font-mono text-foreground border border-border/50 transition-colors"
-                              title={`Insert ${v}`}
-                            >
-                              + {v}
-                            </button>
-                          ))}
-                        </div>
                       </div>
                     </div>
                   )}
@@ -1998,54 +2049,40 @@ export const BeeSetupTab: React.FC = () => {
                     </div>
 
                     <div className="sm:col-span-2 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] text-muted-foreground font-medium">Description</span>
-                          <TooltipProvider>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Info className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground cursor-pointer transition-colors" />
-                              </TooltipTrigger>
-                              <TooltipContent side="top" className="max-w-xs text-xs space-y-1 p-2.5">
-                                <p className="font-semibold text-foreground">Dynamic Variables Guidance</p>
-                                <p className="text-muted-foreground text-[11px] leading-relaxed">
-                                  Use <code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{variable_name}'}</code> to personalize follow-up task descriptions.
-                                  Only supported variables with available job and customer data are resolved when the task is created.
-                                </p>
-                                <div className="space-y-0.5 text-[10px] text-muted-foreground pt-1 border-t border-border/50">
-                                  <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{outcome}'}</code> - Call outcome label</div>
-                                  <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{customer_name}'}</code> - Customer full name</div>
-                                  <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{customer_phone}'}</code> - Customer phone number</div>
-                                  <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{job_number}'}</code> - Associated job number</div>
-                                  <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{summary}'}</code> - AI summary of reason for follow-up</div>
-                                  <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{call_log_id}'}</code> - Unique call log identifier</div>
-                                </div>
-                              </TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          {['{outcome}', '{customer_name}', '{job_number}', '{summary}'].map((v) => (
-                            <button
-                              key={v}
-                              type="button"
-                              onClick={() => setTaskDescription((prev) => prev ? `${prev} ${v}` : v)}
-                              className="px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-[10px] font-mono text-foreground border border-border/50 transition-colors"
-                              title={`Insert ${v}`}
-                            >
-                              + {v}
-                            </button>
-                          ))}
-                        </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-muted-foreground font-medium">Description</span>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Info className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground cursor-pointer transition-colors" />
+                            </TooltipTrigger>
+                            <TooltipContent side="top" className="max-w-xs text-xs space-y-1 p-2.5">
+                              <p className="font-semibold text-foreground">Dynamic Variables Guidance</p>
+                              <p className="text-muted-foreground text-[11px] leading-relaxed">
+                                Use <code className="bg-muted px-1 py-0.5 rounded text-primary font-mono">{'{variable_name}'}</code> to personalize follow-up task descriptions.
+                                Only supported variables with available job and customer data are resolved when the task is created.
+                              </p>
+                              <div className="space-y-0.5 text-[10px] text-muted-foreground pt-1 border-t border-border/50">
+                                <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{outcome}'}</code> - Call outcome label</div>
+                                <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{customer_name}'}</code> - Customer full name</div>
+                                <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{customer_phone}'}</code> - Customer phone number</div>
+                                <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{job_number}'}</code> - Associated job number</div>
+                                <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{summary}'}</code> - AI summary of reason for follow-up</div>
+                                <div><code className="bg-muted px-1 py-0.2 rounded text-primary font-mono">{'{call_log_id}'}</code> - Unique call log identifier</div>
+                              </div>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
                       </div>
 
-                      <Textarea
-                        rows={4}
+                      <BeeScriptEditor
                         value={taskDescription}
-                        onChange={(e) => setTaskDescription(e.target.value)}
+                        onChange={setTaskDescription}
                         placeholder="Customize task description with dynamic variables..."
-                        className="font-mono text-xs resize-none"
+                        rows={4}
+                        variables={FOLLOWUP_TASK_VARIABLES}
+                        braceStyle="single"
+                        buttonLabel="Insert variable"
                       />
                     </div>
                   </div>
@@ -2246,7 +2283,7 @@ export const BeeSetupTab: React.FC = () => {
                   <Button
                     size="sm"
                     onClick={() => handleSaveAll(currentStep + 1)}
-                    disabled={isSaving}
+                    disabled={isSaving || activateBee.isPending}
                     className="gap-1.5"
                   >
                     Save & continue
@@ -2259,7 +2296,7 @@ export const BeeSetupTab: React.FC = () => {
                         size="sm"
                         variant="outline"
                         onClick={() => handleSaveAll()}
-                        disabled={isSaving}
+                        disabled={isSaving || activateBee.isPending}
                         className="gap-1.5"
                       >
                         <Save className="h-3.5 w-3.5" />
@@ -2268,27 +2305,30 @@ export const BeeSetupTab: React.FC = () => {
                     )}
 
                     {isLive ? (
-                      <Button
-                        size="sm"
-                        variant="solid"
-                        tone="danger"
-                        onClick={() => setIsDeactivateModalOpen(true)}
-                        className="gap-1.5"
-                      >
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                        Deactivate Bee
-                      </Button>
+                      deactivateControl.setActive && (
+                        <Button
+                          size="sm"
+                          variant="solid"
+                          tone="danger"
+                          onClick={() => setIsDeactivateModalOpen(true)}
+                          disabled={deactivateControl.saving}
+                          className="gap-1.5"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          Deactivate Bee
+                        </Button>
+                      )
                     ) : (
                       <Button
                         size="sm"
                         variant="solid"
                         tone="brand"
                         onClick={handleActivateBee}
-                        disabled={!allReadinessGreen || isSaving}
+                        disabled={!allReadinessGreen || isSaving || preparingActivate || activateBee.isPending}
                         className="gap-1.5"
                       >
                         <Rocket className="h-3.5 w-3.5" />
-                        Activate Bee
+                        {preparingActivate ? 'Preparing...' : 'Activate Bee'}
                       </Button>
                     )}
                   </div>
@@ -2553,53 +2593,141 @@ export const BeeSetupTab: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Deactivate Confirmation Dialog with Disclaimer */}
-      <Dialog open={isDeactivateModalOpen} onOpenChange={setIsDeactivateModalOpen}>
+      {/* Activation Review Modal */}
+      <Dialog
+        open={isReviewOpen}
+        onOpenChange={(open) => {
+          if (!activateBee.isPending) setIsReviewOpen(open);
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle className="text-base font-bold text-destructive flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4" />
-              Deactivate Bee Warranty Agent
+            <DialogTitle className="text-base font-bold flex items-center gap-2">
+              <Rocket className="h-4 w-4 text-primary" />
+              Activate Bee?
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Please review what will happen when Bee is deactivated.
+              Review who Bee will call and choose how to handle customers already past their warranty call date.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="p-3.5 rounded-xl border border-amber-300/80 bg-amber-50/70 dark:bg-amber-950/20 dark:border-amber-800 text-amber-950 dark:text-amber-200 space-y-2 text-xs">
-            <div className="font-semibold text-xs flex items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-              Deactivation Disclaimer
-            </div>
-            <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed">
-              <li>All scheduled outbound warranty calls will be paused immediately.</li>
-              <li>All previous configuration settings and setup progress will be reset to their defaults.</li>
-              <li>To activate Bee again, an administrator must review and complete all 7 setup steps and activate from the <b>Test &amp; go live</b> tab.</li>
-            </ul>
+          <div className="space-y-4 py-1 text-xs">
+            {previewQuery.isFetching || (!previewQuery.data && !previewQuery.isError) ? (
+              <div className="p-4 rounded-xl border border-border bg-surface-light flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Checking eligible customers and calling numbers...</span>
+              </div>
+            ) : previewQuery.isError ? (
+              <div className="p-3.5 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive space-y-2">
+                <p className="font-medium">Could not load the activation review numbers.</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void previewQuery.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-3 rounded-xl border border-border bg-surface-light">
+                    <div className="text-[11px] text-muted-foreground">Eligible now</div>
+                    <div className="text-lg font-bold text-foreground">{previewQuery.data.eligibleCustomers}</div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-border bg-surface-light">
+                    <div className="text-[11px] text-muted-foreground">Excluded (DNC / skipped)</div>
+                    <div className="text-lg font-bold text-foreground">{previewQuery.data.excludedCustomers}</div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-border bg-surface-light">
+                    <div className="text-[11px] text-muted-foreground">Past call threshold</div>
+                    <div className="text-lg font-bold text-foreground">{previewQuery.data.backlogCustomers}</div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-border bg-surface-light">
+                    <div className="text-[11px] text-muted-foreground">Active numbers</div>
+                    <div className="text-lg font-bold text-foreground">{previewQuery.data.activeNumbers}</div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl border border-border bg-surface-light flex items-center justify-between">
+                  <span className="text-muted-foreground">First call window</span>
+                  <span className="font-semibold text-foreground">
+                    {previewQuery.data.firstCallAt
+                      ? new Date(previewQuery.data.firstCallAt).toLocaleString()
+                      : 'When new jobs become eligible'}
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold">Customers already past their call date</Label>
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-border cursor-pointer hover:bg-muted/40">
+                    <input
+                      type="radio"
+                      name="bee-backlog"
+                      checked={backlogChoice === 'call'}
+                      onChange={() => setBacklogChoice('call')}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <div className="font-semibold text-foreground">Call them now</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Queue existing backlog customers during the next open calling window.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-border cursor-pointer hover:bg-muted/40">
+                    <input
+                      type="radio"
+                      name="bee-backlog"
+                      checked={backlogChoice === 'skip'}
+                      onChange={() => setBacklogChoice('skip')}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <div className="font-semibold text-foreground">Start fresh (skip backlog)</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Only call customers who become eligible from this activation onward.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </>
+            )}
           </div>
 
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter className="gap-2">
             <Button
+              type="button"
               variant="outline"
               size="sm"
-              onClick={() => setIsDeactivateModalOpen(false)}
-              disabled={isDeactivating}
+              onClick={() => setIsReviewOpen(false)}
+              disabled={activateBee.isPending}
             >
               Cancel
             </Button>
             <Button
+              type="button"
               variant="solid"
-              tone="danger"
+              tone="brand"
               size="sm"
-              onClick={handleConfirmDeactivate}
-              disabled={isDeactivating}
-              className="gap-1.5"
+              onClick={handleConfirmActivate}
+              disabled={!previewQuery.data || previewQuery.isFetching || activateBee.isPending}
             >
-              {isDeactivating ? 'Deactivating...' : 'Deactivate Bee'}
+              {activateBee.isPending ? 'Activating...' : 'Confirm & Activate'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Shared Deactivate Confirmation Dialog */}
+      <DeactivateConfirm
+        name="Bee"
+        warning={agentStatus.copy?.deactivateWarning ?? []}
+        open={isDeactivateModalOpen}
+        onOpenChange={setIsDeactivateModalOpen}
+        onConfirm={handleConfirmDeactivate}
+      />
     </div>
   );
 };

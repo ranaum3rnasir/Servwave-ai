@@ -369,7 +369,22 @@ export const BeeCallLogTab: React.FC = () => {
 
   const navigate = useNavigate();
 
-  const [callLogFilterState, setCallLogFilterState] = useState<FilterState>({});
+  const [callLogFilterState, setCallLogFilterState] = useState<FilterState>((): FilterState => {
+    if (callsFilterOutcome && callsFilterOutcome !== 'all') {
+      return { outcome: { kind: 'multi', values: [callsFilterOutcome] } };
+    }
+    return {};
+  });
+
+  React.useEffect(() => {
+    if (callsFilterOutcome && callsFilterOutcome !== 'all') {
+      setCallLogFilterState((prev) => ({
+        ...prev,
+        outcome: { kind: 'multi', values: [callsFilterOutcome] },
+      }));
+      setCurrentPage(1);
+    }
+  }, [callsFilterOutcome]);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 

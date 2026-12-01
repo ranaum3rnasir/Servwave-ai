@@ -1,7 +1,13 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { VARIABLES, VarDef, tokensIn, VAR_KEYS } from '@/lib/bee/agentFlow';
+import { VARIABLES } from '@/lib/bee/agentFlow';
 import { cn } from '@/lib/utils';
-import { Braces, AlertCircle } from 'lucide-react';
+
+export interface ScriptVariableOption {
+  key: string;
+  label: string;
+  group: string;
+  example: string;
+}
 
 export interface BeeScriptEditorProps {
   value: string;
@@ -9,6 +15,9 @@ export interface BeeScriptEditorProps {
   placeholder?: string;
   rows?: number;
   className?: string;
+  variables?: ScriptVariableOption[];
+  braceStyle?: 'double' | 'single';
+  buttonLabel?: string;
 }
 
 export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
@@ -17,7 +26,12 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
   placeholder = 'What Bee should say...',
   rows = 3,
   className,
+  variables,
+  braceStyle = 'double',
+  buttonLabel = 'Insert customer or job detail',
 }) => {
+  const varList = variables ?? VARIABLES;
+  const varKeysSet = useMemo(() => new Set<string>(varList.map((v) => v.key)), [varList]);
   const [isEditing, setIsEditing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -29,17 +43,26 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
 
   // Find broken tokens
   const brokenTokens = useMemo(() => {
-    const tokens = tokensIn(value || '');
-    return tokens.filter((t) => !VAR_KEYS.has(t));
-  }, [value]);
+    const text = value || '';
+    const re =
+      braceStyle === 'single'
+        ? /\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}/g
+        : /\{\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}\}/g;
+    const tokens: string[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1]) tokens.push(m[1]);
+    }
+    return tokens.filter((t) => !varKeysSet.has(t));
+  }, [value, braceStyle, varKeysSet]);
 
   // Find a suggestion for a broken token
-  const getSuggestion = (token: string): VarDef => {
+  const getSuggestion = (token: string): ScriptVariableOption => {
     const clean = (token || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
     const found =
-      VARIABLES.find((v) => v.key.toLowerCase().includes(clean)) ||
-      VARIABLES.find((v) => clean.includes(v.group.toLowerCase())) ||
-      VARIABLES[0];
+      varList.find((v) => v.key.toLowerCase().includes(clean)) ||
+      varList.find((v) => clean.includes(v.group.toLowerCase())) ||
+      varList[0];
     return found || {
       key: 'invoice.date',
       label: 'Invoice date',
@@ -48,27 +71,32 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
     };
   };
 
-  const handleFixBrokenToken = (broken: string, replacement: VarDef) => {
-    const regex = new RegExp(`\\{\\{\\s*${broken}\\s*\\}\\}`, 'g');
-    onChange((value || '').replace(regex, `{{${replacement.key}}}`));
+  const handleFixBrokenToken = (broken: string, replacement: ScriptVariableOption) => {
+    const regex =
+      braceStyle === 'single'
+        ? new RegExp(`\\{\\s*${broken}\\s*\\}`, 'g')
+        : new RegExp(`\\{\\{\\s*${broken}\\s*\\}\\}`, 'g');
+    const open = braceStyle === 'single' ? '{' : '{{';
+    const close = braceStyle === 'single' ? '}' : '}}';
+    onChange((value || '').replace(regex, `${open}${replacement.key}${close}`));
   };
 
   // Filtered variables for picker
   const filteredVars = useMemo(() => {
     const q = (pickerQuery || '').toLowerCase().trim();
-    if (!q) return VARIABLES;
-    return VARIABLES.filter(
+    if (!q) return varList;
+    return varList.filter(
       (v) =>
         v.label.toLowerCase().includes(q) ||
         v.key.toLowerCase().includes(q) ||
         v.group.toLowerCase().includes(q) ||
         v.example.toLowerCase().includes(q)
     );
-  }, [pickerQuery]);
+  }, [pickerQuery, varList]);
 
   // Group variables
   const groupedVars = useMemo(() => {
-    const groups: Record<string, VarDef[]> = {};
+    const groups: Record<string, ScriptVariableOption[]> = {};
     for (const v of filteredVars) {
       if (!groups[v.group]) {
         groups[v.group] = [];
@@ -106,7 +134,7 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
     setPickerOpen(false);
   };
 
-  const insertVariable = (varDef: VarDef) => {
+  const insertVariable = (varDef: ScriptVariableOption) => {
     const textarea = textareaRef.current;
     let pos = cursorPos;
     if (textarea) {
@@ -126,7 +154,9 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
     const needsLeadingSpace = prefix.length > 0 && !prefix.endsWith(' ') && !prefix.endsWith('\n');
     const needsTrailingSpace = textAfter.length > 0 && !textAfter.startsWith(' ') && !textAfter.startsWith('\n');
 
-    const tokenText = `${needsLeadingSpace ? ' ' : ''}{{${varDef.key}}}${needsTrailingSpace ? ' ' : ''}`;
+    const open = braceStyle === 'single' ? '{' : '{{';
+    const close = braceStyle === 'single' ? '}' : '}}';
+    const tokenText = `${needsLeadingSpace ? ' ' : ''}${open}${varDef.key}${close}${needsTrailingSpace ? ' ' : ''}`;
     const newValue = prefix + tokenText + textAfter;
 
     onChange(newValue);
@@ -194,7 +224,10 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
   const renderSegments = useMemo(() => {
     const segments: Array<{ text: string; isVar: boolean; isBroken?: boolean; label: string }> = [];
     const text = value || '';
-    const re = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}\}/g;
+    const re =
+      braceStyle === 'single'
+        ? /\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}/g
+        : /\{\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}\}/g;
     let last = 0;
     let match: RegExpExecArray | null;
     while ((match = re.exec(text)) !== null) {
@@ -202,7 +235,7 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
         segments.push({ text: text.slice(last, match.index), isVar: false, label: '' });
       }
       const tokenKey = match[1] || '';
-      const foundVar = VARIABLES.find((v) => v.key === tokenKey);
+      const foundVar = varList.find((v) => v.key === tokenKey);
       if (foundVar) {
         segments.push({ text: tokenKey, isVar: true, isBroken: false, label: foundVar.label });
       } else {
@@ -214,7 +247,7 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
       segments.push({ text: text.slice(last), isVar: false, label: '' });
     }
     return segments;
-  }, [value]);
+  }, [value, braceStyle, varList]);
 
   return (
     <div ref={containerRef} className={cn('relative space-y-2', className)}>
@@ -253,7 +286,7 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
                 textareaRef.current?.focus();
               }, 20);
             }}
-            className="p-[14px] px-[16px] min-h-[72px] text-[15px] leading-[1.9] text-[#0F172A] cursor-text select-text"
+            className="p-[14px] px-[16px] min-h-[72px] text-[15px] leading-[1.9] text-[#0F172A] cursor-text select-text whitespace-pre-wrap"
           >
             {(!value || value.trim().length === 0) ? (
               <span className="text-slate-400 italic">{placeholder}</span>
@@ -311,7 +344,7 @@ export const BeeScriptEditor: React.FC<BeeScriptEditorProps> = ({
             >
               <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1" />
             </svg>
-            <span>Insert customer or job detail</span>
+            <span>{buttonLabel}</span>
           </button>
           <span className="text-[12px] text-[#475569]">
             Tip: type <b className="font-mono text-[#0F172A]">{'{'}</b> to insert

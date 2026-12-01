@@ -35,6 +35,8 @@ export interface User {
   // True when the user's company is on the server's Spider pilot list (SPEC-5); the Spider gate
   // also needs the feature. Optional: a session cached before it shipped lacks it and fails closed.
   org_is_spider_pilot?: boolean;
+  // True when the user's company is on the server's Bee allowed list (BEE_ALLOWED_ORG_IDS).
+  org_is_bee_allowed?: boolean;
   // Effective plan + resolved feature keys from the login / me payload.
   // Optional: a user cached before this shipped has neither — useFeature()
   // fails OPEN on undefined so existing sessions are not locked out at deploy.

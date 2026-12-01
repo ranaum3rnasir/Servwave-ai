@@ -195,6 +195,7 @@ export function validateFlow(flow: AgentFlow): Issue[] {
 }
 
 export interface Plan {
+  id?: string;
   name: string;
   price: string;
   term: string;
@@ -250,8 +251,21 @@ export function compilePrompt(flow: AgentFlow, plans: Plan[]): string {
   flow.steps.forEach((s, i) => {
     out.push("", `## STEP ${i + 1} [${s.id}] ${s.title}`, `Goal: ${s.goal}`, `Line (${s.mode}): "${s.line}"`);
     if (s.attachPlans) {
-      out.push("Offerable plans (only these):");
-      plans.forEach(pl => out.push(`- ${pl.name}: ${pl.price}, ${pl.term}. Includes ${pl.includes}.`));
+      const selectedIds = Array.isArray((s as any).selectedPlanIds)
+        ? ((s as any).selectedPlanIds as string[])
+        : null;
+      const selectedPlans = selectedIds
+        ? plans.filter((pl) => pl.id && selectedIds.includes(pl.id))
+        : plans;
+      if (selectedPlans.length > 0) {
+        out.push("Offerable plans (only these):");
+        selectedPlans.forEach(pl => out.push(`- ${pl.name}: ${pl.price}, ${pl.term}. Includes ${pl.includes}.`));
+      }
+      if ((s as any).includeEarlyRenewal === false) {
+        out.push("Early renewal discount: Not offered in this step.");
+      } else {
+        out.push("Early renewal discount: {{offer.early_discount}} off if renewed before expiration.");
+      }
     }
     out.push("Branches:");
     s.branches.forEach(b => out.push(`- If the customer ${lowerFirst(b.when)}: ${describeOutcome(flow, b.outcome, i)}.`));

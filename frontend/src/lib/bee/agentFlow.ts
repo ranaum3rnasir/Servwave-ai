@@ -80,6 +80,8 @@ export interface Step {
   line: string;          // script with {{var.key}} tokens
   mode: "exact" | "guide";
   attachPlans?: boolean; // inject linked Warranty Plans into this step
+  selectedPlanIds?: string[]; // when defined, only these plan IDs are included in the script
+  includeEarlyRenewal?: boolean; // whether the early renewal discount is offered in this step (defaults to true)
   branches: Branch[];
 }
 
@@ -109,7 +111,7 @@ export const GUARDRAIL_TEXT: Record<GuardrailId, string> = {
   only_linked_prices: "Only mention prices, discounts and dates that appear in OFFERABLE PLANS or CUSTOMER CONTEXT. Never invent or estimate them.",
   honor_stop: "If the customer asks not to be called again, apologise, confirm, trigger do_not_call and end the call.",
   disclose_ai: "If asked whether you are a person or an AI, say honestly that you are an AI assistant calling for the company.",
-  handoff_upset: "If the customer is angry or upset, stop selling, apologise and trigger transfer.",
+  handoff_upset: "If the customer is angry, upset, or asks to speak to a human, stop selling, apologise, note the details for a team follow-up task, and end the call. Do not attempt to transfer the call.",
   hide_internal: "Never mention internal costs, margins or notes.",
 };
 
@@ -193,7 +195,7 @@ export function validateFlow(flow: AgentFlow): Issue[] {
 
 // ───────────────────────── Compiler ─────────────────────────
 
-export interface Plan { name: string; price: string; term: string; includes: string; }
+export interface Plan { id?: string; name: string; price: string; term: string; includes: string; }
 
 const stepLabel = (flow: AgentFlow, id: string) => {
   if (id === RETURN) return "return to the step you were on";
@@ -207,7 +209,7 @@ function describeOutcome(flow: AgentFlow, o: Outcome, idx: number): string {
     case "goto": return stepLabel(flow, o.stepId);
     case "objection": return `handle objection [${o.objectionId}]`;
     case "callback": return "ask for a good time, call schedule_callback, then end the call";
-    case "transfer": return "call transfer_to_office";
+    case "transfer": return "note the details for a team follow-up task, promise a follow-up from the office team, and end the call";
     case "do_not_call": return "call add_to_do_not_call, then end the call";
     case "end_call": return "say goodbye and call end_call";
   }
@@ -242,8 +244,18 @@ export function compilePrompt(flow: AgentFlow, plans: Plan[]): string {
   flow.steps.forEach((s, i) => {
     out.push("", `## STEP ${i + 1} [${s.id}] ${s.title}`, `Goal: ${s.goal}`, `Line (${s.mode}): "${s.line}"`);
     if (s.attachPlans) {
-      out.push("Offerable plans (only these):");
-      plans.forEach(pl => out.push(`- ${pl.name}: ${pl.price}, ${pl.term}. Includes ${pl.includes}.`));
+      const selectedPlans = Array.isArray(s.selectedPlanIds)
+        ? plans.filter((pl) => pl.id && s.selectedPlanIds!.includes(pl.id))
+        : plans;
+      if (selectedPlans.length > 0) {
+        out.push("Offerable plans (only these):");
+        selectedPlans.forEach(pl => out.push(`- ${pl.name}: ${pl.price}, ${pl.term}. Includes ${pl.includes}.`));
+      }
+      if (s.includeEarlyRenewal === false) {
+        out.push("Early renewal discount: Not offered in this step.");
+      } else {
+        out.push("Early renewal discount: {{offer.early_discount}} off if renewed before expiration.");
+      }
     }
     out.push("Branches:");
     s.branches.forEach(b => out.push(`- If the customer ${lowerFirst(b.when)}: ${describeOutcome(flow, b.outcome, i)}.`));

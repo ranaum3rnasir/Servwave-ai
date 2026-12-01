@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { registerStoreReset } from '@/lib/storeReset';
+import { clearRetiredBeeStorage } from '@/lib/useIsBeeAllowed';
+
+clearRetiredBeeStorage();
 import {
   beeApi,
   BeeMetricsResponse,
@@ -32,7 +35,6 @@ interface BeeState {
   homeAgentFilter: string;
   setHomeAgentFilter: (agent: string) => void;
   loadMetrics: (range?: string) => Promise<void>;
-  toggleMasterStatus: (isActive: boolean) => Promise<void>;
 
   // Call Logs
   calls: BeeCallLogItem[];
@@ -61,6 +63,7 @@ interface BeeState {
   availableNumbers: BeeAvailablePhoneNumber[];
   sampleJobs: BeeSampleJobContext[];
   agentCompanyName: string;
+  agentLimit: number;
   masterPromptTemplate: string;
   loadAgents: () => Promise<void>;
   createAgent: (data: Partial<BeeAgentItem>) => Promise<void>;
@@ -109,7 +112,7 @@ export const useBeeStore = create<BeeState>()(
 
       isLoading: false,
       error: null,
-      setupDone: [1, 1, 1, 1, 1, 1, 0],
+      setupDone: [0, 0, 0, 0, 0, 0, 0],
       setSetupDone: (done) => set({ setupDone: done }),
 
       // Home
@@ -137,45 +140,6 @@ export const useBeeStore = create<BeeState>()(
           } else {
             set({ error: errMsg, isLoading: false });
           }
-        }
-      },
-      toggleMasterStatus: async (isActive: boolean) => {
-        try {
-          const res = await beeApi.toggleStatus(isActive);
-          const metrics = get().metrics;
-          const currentSettings = get().settings;
-          if (!isActive) {
-            const resetDone = [0, 0, 0, 0, 0, 0, 0];
-            set({
-              metrics: metrics ? { ...metrics, isActive: false } : null,
-              settings: res.settings
-                ? res.settings
-                : currentSettings
-                  ? {
-                      ...currentSettings,
-                      is_active: false,
-                      job_type_warranties: [],
-                      setup_config: { setupDone: resetDone, testPassed: false },
-                    }
-                  : null,
-              setupDone: resetDone,
-              jobTypeWarranties: [],
-            });
-            void get().loadJobTypeWarranties();
-          } else {
-            set({
-              metrics: metrics ? { ...metrics, isActive: true } : null,
-              settings: res.settings
-                ? res.settings
-                : currentSettings
-                  ? { ...currentSettings, is_active: true }
-                  : null,
-            });
-          }
-          void get().loadQueue();
-          void get().loadMetrics();
-        } catch (err: any) {
-          set({ error: err.message || 'Failed to toggle status' });
         }
       },
 
@@ -356,6 +320,7 @@ export const useBeeStore = create<BeeState>()(
   availableNumbers: [],
   sampleJobs: [],
   agentCompanyName: '',
+  agentLimit: 5,
   masterPromptTemplate: '',
   loadAgents: async () => {
     try {
@@ -366,6 +331,7 @@ export const useBeeStore = create<BeeState>()(
         availableNumbers: res.availableNumbers || [],
         sampleJobs: res.sampleJobs || [],
         agentCompanyName: res.companyName || '',
+        agentLimit: res.agentLimit ?? 5,
         masterPromptTemplate: res.masterPromptTemplate || '',
         isLoading: false,
       });
@@ -619,25 +585,9 @@ export const useBeeStore = create<BeeState>()(
       name: 'servwave_bee_store',
       partialize: (state) => ({
         activeTab: state.activeTab,
-        metrics: state.metrics,
         homeDateRange: state.homeDateRange,
         homeAgentFilter: state.homeAgentFilter,
-        calls: state.calls,
-        callsTotal: state.callsTotal,
-        callsPage: state.callsPage,
         callsFilterOutcome: state.callsFilterOutcome,
-        queueItems: state.queueItems,
-        skippedItems: state.skippedItems,
-        agents: state.agents,
-        availableNumbers: state.availableNumbers,
-        sampleJobs: state.sampleJobs,
-        agentCompanyName: state.agentCompanyName,
-        masterPromptTemplate: state.masterPromptTemplate,
-        plans: state.plans,
-        jobTypeWarranties: state.jobTypeWarranties,
-        dncList: state.dncList,
-        settings: state.settings,
-        setupDone: state.setupDone,
       }),
     }
   )
@@ -661,12 +611,13 @@ registerStoreReset(() => {
     availableNumbers: [],
     sampleJobs: [],
     agentCompanyName: '',
+    agentLimit: 5,
     masterPromptTemplate: '',
     plans: [],
     jobTypeWarranties: [],
     dncList: [],
     settings: null,
-    setupDone: [1, 1, 1, 1, 1, 1, 0],
+    setupDone: [0, 0, 0, 0, 0, 0, 0],
     isLoading: false,
     error: null,
   });

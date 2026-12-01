@@ -138,7 +138,7 @@ export class BeeService {
       prisma.beeCallLog.findMany({
         where: { organization_id: orgId },
         orderBy: { called_at: 'desc' },
-        take: 200,
+        take: 1000,
         include: {
           queue_item: {
             include: {
@@ -362,7 +362,37 @@ export class BeeService {
     });
 
     // Calculate real calls per day breakdown
-    const daysCount = range === 'today' ? 1 : range === 'yesterday' ? 2 : range === '30d' ? 30 : 7;
+    let daysCount = 7;
+    let rangeEnd = new Date(now);
+    rangeEnd.setHours(23, 59, 59, 999);
+    if (range === 'today') {
+      daysCount = 1;
+    } else if (range === 'yesterday') {
+      rangeEnd.setDate(rangeEnd.getDate() - 1);
+      daysCount = 1;
+    } else if (range?.startsWith('custom:')) {
+      const [, startStr, endStr] = range.split(':');
+      const s = startStr ? new Date(`${startStr}T00:00:00`) : null;
+      const e = endStr ? new Date(`${endStr}T23:59:59.999`) : null;
+      if (s && e && !Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s) {
+        rangeEnd = e;
+        daysCount = Math.min(365, Math.max(1, Math.round((e.getTime() - s.getTime()) / 86400000)));
+      }
+    } else {
+      const m = /^(\d+)d$/i.exec((range || '').trim());
+      if (m) {
+        daysCount = Math.min(365, Math.max(1, Number(m[1])));
+      }
+    }
+    const rangeStart = new Date(rangeEnd);
+    rangeStart.setHours(0, 0, 0, 0);
+    rangeStart.setDate(rangeStart.getDate() - (daysCount - 1));
+
+    const rangedCalls = allCalls.filter((c) => {
+      const t = new Date(c.called_at).getTime();
+      return t >= rangeStart.getTime() && t <= rangeEnd.getTime();
+    });
+
     const callsPerDay: Array<{
       date: string;
       dayLabel: string;
@@ -371,44 +401,39 @@ export class BeeService {
     }> = [];
 
     for (let i = daysCount - 1; i >= 0; i--) {
-      const d = new Date(now.getTime() - i * 86400000);
+      const d = new Date(rangeEnd);
+      d.setDate(d.getDate() - i);
       const dayLabel = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const dayCalls = allCalls.filter((c) => {
+      const dayCalls = rangedCalls.filter((c) => {
         const cd = new Date(c.called_at);
         return cd.getFullYear() === d.getFullYear() && cd.getMonth() === d.getMonth() && cd.getDate() === d.getDate();
       });
 
       const outcomes: Record<string, number> = {
-        'Warranty lead': 0,
-        'New-work lead': 0,
-        'Callback later - office': 0,
-        'Need Human': 0,
-        'complaints - Need human': 0,
+        'Warranty plan': 0,
+        'New Job': 0,
+        'Callback later': 0,
+        'Needs a human': 0,
+        'Has other coverage': 0,
         'Not interested': 0,
-        'Has other Coverage': 0,
-        'No answer/Machine': 0,
-        'Wrong Number': 0,
-        'Donot Call': 0,
+        'No answer / Machine': 0,
+        'Wrong number': 0,
+        'Do not call': 0,
         'Other': 0,
-        'others': 0,
       };
 
       for (const call of dayCalls) {
         const parsed = this.parseOutcomeTags(call.outcome, null, call.needs_human_alert);
-        if (parsed.tags.includes('INTERESTED_WARRANTY')) outcomes['Warranty lead']++;
-        else if (parsed.tags.includes('INTERESTED_NEW_WORK')) outcomes['New-work lead']++;
-        else if (parsed.tags.includes('COMPLAINT')) outcomes['complaints - Need human']++;
-        else if (parsed.tags.includes('CALLBACK_REQUESTED')) outcomes['Callback later - office']++;
-        else if (parsed.tags.includes('HANDOFF_HUMAN') || call.needs_human_alert) outcomes['Need Human']++;
-        else if (parsed.tags.includes('ALREADY_COVERED')) outcomes['Has other Coverage']++;
+        if (parsed.tags.includes('INTERESTED_WARRANTY')) outcomes['Warranty plan']++;
+        else if (parsed.tags.includes('INTERESTED_NEW_WORK')) outcomes['New Job']++;
+        else if (parsed.tags.includes('COMPLAINT') || parsed.tags.includes('HANDOFF_HUMAN') || call.needs_human_alert) outcomes['Needs a human']++;
+        else if (parsed.tags.includes('CALLBACK_REQUESTED')) outcomes['Callback later']++;
+        else if (parsed.tags.includes('ALREADY_COVERED')) outcomes['Has other coverage']++;
         else if (parsed.tags.includes('NOT_INTERESTED')) outcomes['Not interested']++;
-        else if (parsed.tags.includes('DNC_REQUESTED')) outcomes['Donot Call']++;
-        else if (parsed.tags.includes('WRONG_NUMBER')) outcomes['Wrong Number']++;
-        else if (parsed.tags.includes('NO_ANSWER') || parsed.tags.includes('VOICEMAIL')) outcomes['No answer/Machine']++;
-        else {
-          outcomes['Other']++;
-          outcomes['others']++;
-        }
+        else if (parsed.tags.includes('DNC_REQUESTED')) outcomes['Do not call']++;
+        else if (parsed.tags.includes('WRONG_NUMBER')) outcomes['Wrong number']++;
+        else if (parsed.tags.includes('NO_ANSWER') || parsed.tags.includes('VOICEMAIL')) outcomes['No answer / Machine']++;
+        else outcomes['Other']++;
       }
 
       callsPerDay.push({
@@ -420,8 +445,8 @@ export class BeeService {
     }
 
     const queuedCount = queueCount;
-    const totalCalls = totalCallsCount;
-    const reached = answeredCallsCount;
+    const totalCalls = rangedCalls.length;
+    const reached = rangedCalls.filter((c) => Boolean(c.is_answered)).length;
     const reachRate = totalCalls > 0 ? Math.round((reached / totalCalls) * 100) : 0;
 
     // Calculate Warranty leads & New-work leads from outcome tags
@@ -431,7 +456,7 @@ export class BeeService {
     const warrantyLeadIds: string[] = [];
     const newWorkLeadIds: string[] = [];
 
-    for (const c of allCalls) {
+    for (const c of rangedCalls) {
       const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
       if (parsed.tags.includes('INTERESTED_WARRANTY')) {
         warrantyLeadsCount++;
@@ -456,16 +481,35 @@ export class BeeService {
       });
     }
 
+    let estimateSumByLeadId = new Map<string, number>();
     if (newWorkLeadIds.length > 0) {
       const estimates = await prisma.estimate.findMany({
         where: { lead_id: { in: newWorkLeadIds } },
-        select: { total_amount: true },
+        select: { lead_id: true, total_amount: true },
       });
+      for (const e of estimates) {
+        if (e.lead_id) {
+          estimateSumByLeadId.set(
+            e.lead_id,
+            (estimateSumByLeadId.get(e.lead_id) || 0) + Number(e.total_amount || 0)
+          );
+        }
+      }
       const estSum = estimates.reduce((acc, e) => acc + Number(e.total_amount || 0), 0);
       if (estSum > 0) {
         newWorkEstimatedTotal = estSum;
       }
     }
+
+    const activeWarrantyPlans = await prisma.beeWarrantyPlan.findMany({
+      where: { organization_id: orgId, is_active: true },
+      select: { price: true },
+    });
+    const avgWarrantyPlanValue =
+      activeWarrantyPlans.length > 0
+        ? activeWarrantyPlans.reduce((acc, p) => acc + Number(p.price || 0), 0) /
+          activeWarrantyPlans.length
+        : 0;
 
     const warrantyLeadRate = reached > 0 ? Math.round((warrantyLeadsCount / reached) * 100) : 0;
     const warrantySubtitle = reached > 0
@@ -578,6 +622,201 @@ export class BeeService {
       };
     });
 
+    // Business-owner analytics payload (connected to live DB records)
+    const orgTz = settings?.timezone || 'America/New_York';
+    const tzFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: orgTz,
+      weekday: 'short',
+      hour: 'numeric',
+      hour12: false,
+    });
+
+    const valueVsCostByDay = callsPerDay.map((day, idx) => {
+      const d = new Date(rangeEnd);
+      d.setDate(d.getDate() - (callsPerDay.length - 1 - idx));
+      const dayCalls = rangedCalls.filter((c) => {
+        const cd = new Date(c.called_at);
+        return (
+          cd.getFullYear() === d.getFullYear() &&
+          cd.getMonth() === d.getMonth() &&
+          cd.getDate() === d.getDate()
+        );
+      });
+      let pipelineValue = 0;
+      let callCost = 0;
+      for (const c of dayCalls) {
+        const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
+        if (parsed.tags.includes('INTERESTED_WARRANTY')) {
+          pipelineValue += avgWarrantyPlanValue;
+        }
+        if (parsed.tags.includes('INTERESTED_NEW_WORK')) {
+          const leadEst = c.lead_id ? estimateSumByLeadId.get(c.lead_id) || 0 : 0;
+          pipelineValue += leadEst > 0 ? leadEst : Number(c.cost_estimate) > 0 ? Number(c.cost_estimate) : 0;
+        }
+        const recordedCost = Number(c.total_cost ?? c.vapi_cost ?? 0);
+        callCost +=
+          recordedCost > 0
+            ? recordedCost
+            : c.duration_seconds && c.duration_seconds > 0
+            ? (c.duration_seconds / 60) * 0.15
+            : 0;
+      }
+      return {
+        date: day.date,
+        dayLabel: day.dayLabel,
+        pipelineValue: Math.round(pipelineValue),
+        callCost: Number(callCost.toFixed(2)),
+      };
+    });
+
+    const outcomeBuckets = {
+      opportunities: 0,
+      needsFollowUp: 0,
+      noConnect: 0,
+      closed: 0,
+    };
+    const declineCounts = {
+      'Already has coverage': 0,
+      'Not interested': 0,
+      'Callback later': 0,
+      'Do not call': 0,
+      'Wrong number': 0,
+    };
+
+    const heatmapMap = new Map<string, { dialed: number; reached: number }>();
+    const jobTypeMap = new Map<string, { dialed: number; reached: number; opportunities: number }>();
+
+    for (const c of rangedCalls) {
+      const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
+      const isOpp =
+        parsed.tags.includes('INTERESTED_WARRANTY') || parsed.tags.includes('INTERESTED_NEW_WORK');
+      const isFollowUp =
+        parsed.tags.includes('CALLBACK_REQUESTED') ||
+        parsed.tags.includes('HANDOFF_HUMAN') ||
+        parsed.tags.includes('COMPLAINT') ||
+        Boolean(c.needs_human_alert);
+      const isNoConnect =
+        parsed.tags.includes('NO_ANSWER') ||
+        parsed.tags.includes('VOICEMAIL') ||
+        parsed.tags.includes('WRONG_NUMBER') ||
+        parsed.tags.includes('FAILED');
+      const wasReached = Boolean(c.is_answered) || !isNoConnect;
+
+      if (isOpp) outcomeBuckets.opportunities++;
+      else if (isFollowUp) outcomeBuckets.needsFollowUp++;
+      else if (isNoConnect) outcomeBuckets.noConnect++;
+      else outcomeBuckets.closed++;
+
+      if (parsed.tags.includes('ALREADY_COVERED')) declineCounts['Already has coverage']++;
+      if (parsed.tags.includes('NOT_INTERESTED')) declineCounts['Not interested']++;
+      if (parsed.tags.includes('CALLBACK_REQUESTED')) declineCounts['Callback later']++;
+      if (parsed.tags.includes('DNC_REQUESTED')) declineCounts['Do not call']++;
+      if (parsed.tags.includes('WRONG_NUMBER')) declineCounts['Wrong number']++;
+
+      const isTechnicalFailure =
+        parsed.tags.includes('FAILED') ||
+        c.outcome === 'FAILED' ||
+        c.outcome === 'CALL_INITIATED' ||
+        c.outcome === 'IN_PROGRESS';
+
+      if (!isTechnicalFailure) {
+        let dayName = 'Mon';
+        let hour = 10;
+        try {
+          const parts = tzFormatter.formatToParts(new Date(c.called_at));
+          const wd = parts.find((p) => p.type === 'weekday')?.value;
+          const hr = Number(parts.find((p) => p.type === 'hour')?.value);
+          if (wd) dayName = wd.slice(0, 3);
+          if (!Number.isNaN(hr)) hour = hr === 24 ? 0 : hr;
+        } catch {
+          const cd = new Date(c.called_at);
+          dayName = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][cd.getDay()]!;
+          hour = cd.getHours();
+        }
+        const hKey = `${dayName}-${hour}`;
+        const hEntry = heatmapMap.get(hKey) || { dialed: 0, reached: 0 };
+        hEntry.dialed++;
+        if (wasReached) hEntry.reached++;
+        heatmapMap.set(hKey, hEntry);
+      }
+
+      const matchedWarranty =
+        c.queue_item?.warranty_record || warrantyRecords.find((w) => w.customer_id === c.customer_id);
+      const matchedJob =
+        (matchedWarranty?.job_id ? orgJobs.find((j) => j.id === matchedWarranty.job_id) : undefined) ||
+        (c.customer_id ? orgJobs.find((j) => j.customer_id === c.customer_id) : undefined);
+      const jt =
+        matchedJob?.job_type ||
+        matchedJob?.estimate?.job_type ||
+        matchedJob?.lead?.job_type ||
+        'General Service';
+      const jtEntry = jobTypeMap.get(jt) || { dialed: 0, reached: 0, opportunities: 0 };
+      jtEntry.dialed++;
+      if (wasReached) jtEntry.reached++;
+      if (isOpp) jtEntry.opportunities++;
+      jobTypeMap.set(jt, jtEntry);
+    }
+
+    const reachHeatmap: Array<{
+      day: string;
+      hour: number;
+      dialed: number;
+      reached: number;
+      reachRate: number;
+    }> = [];
+    for (const day of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) {
+      for (let hour = 7; hour <= 21; hour++) {
+        const entry = heatmapMap.get(`${day}-${hour}`) || { dialed: 0, reached: 0 };
+        reachHeatmap.push({
+          day,
+          hour,
+          dialed: entry.dialed,
+          reached: entry.reached,
+          reachRate: entry.dialed > 0 ? Math.round((entry.reached / entry.dialed) * 100) : 0,
+        });
+      }
+    }
+
+    const totalDeclines = Object.values(declineCounts).reduce((a, b) => a + b, 0);
+    const declineReasons = Object.entries(declineCounts)
+      .map(([reason, count]) => ({
+        reason,
+        count,
+        pct: totalDeclines > 0 ? Math.round((count / totalDeclines) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const performanceByJobType = Array.from(jobTypeMap.entries())
+      .map(([name, stat]) => ({
+        name,
+        dialed: stat.dialed,
+        reached: stat.reached,
+        opportunities: stat.opportunities,
+        reachRate: stat.dialed > 0 ? Math.round((stat.reached / stat.dialed) * 100) : 0,
+        opportunityRate: stat.reached > 0 ? Math.round((stat.opportunities / stat.reached) * 100) : 0,
+      }))
+      .sort((a, b) => b.dialed - a.dialed)
+      .slice(0, 6);
+
+    const exp30 = warrantyRecords.filter((w) => {
+      const diff = (new Date(w.warranty_end_date).getTime() - now.getTime()) / 86400000;
+      return diff >= 0 && diff <= 30;
+    }).length;
+    const exp60 = warrantyRecords.filter((w) => {
+      const diff = (new Date(w.warranty_end_date).getTime() - now.getTime()) / 86400000;
+      return diff > 30 && diff <= 60;
+    }).length;
+    const exp90 = warrantyRecords.filter((w) => {
+      const diff = (new Date(w.warranty_end_date).getTime() - now.getTime()) / 86400000;
+      return diff > 60 && diff <= 90;
+    }).length;
+
+    const expiringPipeline = [
+      { window: 'Next 30 days', count: exp30, estimatedValue: exp30 * avgWarrantyPlanValue },
+      { window: '31–60 days', count: exp60, estimatedValue: exp60 * avgWarrantyPlanValue },
+      { window: '61–90 days', count: exp90, estimatedValue: exp90 * avgWarrantyPlanValue },
+    ];
+
     return {
       isActive: settings?.is_active ?? false,
       callWindow: {
@@ -605,6 +844,14 @@ export class BeeService {
       },
       funnel,
       callsPerDay,
+      ownerAnalytics: {
+        valueVsCostByDay,
+        outcomeBuckets,
+        reachHeatmap,
+        declineReasons,
+        performanceByJobType,
+        expiringPipeline,
+      },
       needsHuman,
       upcomingExpirations,
       recentCalls,
@@ -4660,7 +4907,7 @@ export class BeeService {
     const packed = this.packAgentMetadata({
       name: `Sarah - ${primaryJobType} Specialist`,
       persona_name: 'Sarah',
-      voice_id: 'friendly_female_1',
+      voice_id: 'bxiObU1YDrf7lrFAyV99',
       trade_focus: primaryJobType,
       trigger_days_before: 30,
       eligible_job_types: [primaryJobType],
@@ -4690,7 +4937,7 @@ export class BeeService {
         organization_id: orgId,
         name: `Sarah - ${primaryJobType} Specialist`,
         persona_name: 'Sarah',
-        voice_id: 'friendly_female_1',
+        voice_id: 'bxiObU1YDrf7lrFAyV99',
         trade_focus: primaryJobType,
         trigger_days_before: 30,
         eligible_job_types: packed.packedJson as any,
@@ -6524,5 +6771,281 @@ export class BeeService {
     } catch (err) {
       logger.warn('[BeeService] Non-fatal warning reconciling pending call logs:', err);
     }
+  }
+
+  /**
+   * Returns the company's job types (falling back to system defaults) and up to 2 most recent
+   * real jobs per job type using a single ROW_NUMBER() window query.
+   */
+  static async getPreviewJobsGrouped(orgId: string): Promise<{
+    jobTypes: Array<{ id: string; name: string; totalRealJobs: number }>;
+    jobs: Array<{
+      id: string;
+      jobNumber: string;
+      customerName: string;
+      jobType: string;
+      jobTypeId: string;
+      address: string;
+      serviceDate: string;
+      isSample: false;
+      customerPhone?: string;
+      customerEmail?: string;
+    }>;
+  }> {
+    const SYSTEM_DEFAULT_JOB_TYPES = [
+      'HVAC Service',
+      'HVAC Install',
+      'Plumbing',
+      'Electrical',
+      'General Maintenance',
+      'Other',
+    ];
+
+    const [orgJobTypeRows, org] = await Promise.all([
+      prisma.jobType.findMany({
+        where: { organization_id: orgId, archived_at: null },
+        orderBy: [{ sort_order: 'asc' }, { name: 'asc' }],
+        select: { id: true, name: true },
+      }),
+      prisma.organization.findUnique({
+        where: { id: orgId },
+        select: { job_type_options: true },
+      }),
+    ]);
+
+    let resolvedTypes: Array<{ id: string; name: string }> = orgJobTypeRows;
+    if (resolvedTypes.length === 0) {
+      const legacyOpts = Array.isArray(org?.job_type_options)
+        ? (org!.job_type_options as unknown[]).filter(
+            (x): x is string => typeof x === 'string' && x.trim().length > 0
+          )
+        : [];
+      const names = legacyOpts.length > 0 ? legacyOpts : SYSTEM_DEFAULT_JOB_TYPES;
+      resolvedTypes = names.map((name, idx) => ({ id: `default-${idx}-${name}`, name }));
+    }
+
+    type RankedJobRow = {
+      id: string;
+      job_number: string;
+      job_type: string | null;
+      created_at: Date;
+      completed_at: Date | null;
+      first_visit_start: Date | null;
+      first_name: string | null;
+      last_name: string | null;
+      company_name: string | null;
+      customer_phone: string | null;
+      customer_email: string | null;
+      address_line1: string | null;
+      city: string | null;
+      state: string | null;
+      zip: string | null;
+      total_in_type: number;
+    };
+
+    const rows = await prisma.$queryRaw<RankedJobRow[]>`
+      WITH ranked AS (
+        SELECT
+          j.id::text AS id,
+          j.job_number,
+          j.job_type,
+          j.created_at,
+          j.completed_at,
+          j.first_visit_start,
+          c.first_name,
+          c.last_name,
+          c.company_name,
+          c.phone AS customer_phone,
+          c.email AS customer_email,
+          sl.address_line1,
+          sl.city,
+          sl.state,
+          sl.zip,
+          ROW_NUMBER() OVER (
+            PARTITION BY LOWER(TRIM(COALESCE(j.job_type, '')))
+            ORDER BY j.created_at DESC
+          ) AS rn,
+          COUNT(*) OVER (
+            PARTITION BY LOWER(TRIM(COALESCE(j.job_type, '')))
+          )::int AS total_in_type
+        FROM jobs j
+        JOIN customers c ON c.id = j.customer_id
+        LEFT JOIN service_locations sl ON sl.id = j.service_location_id
+        WHERE j.organization_id = ${orgId}::uuid
+          AND j.cancelled_at IS NULL
+      )
+      SELECT *
+      FROM ranked
+      WHERE rn <= 2
+      ORDER BY created_at DESC
+    `;
+
+    const typeByLowerName = new Map(
+      resolvedTypes.map((t) => [t.name.trim().toLowerCase(), t])
+    );
+    const totalByLowerName = new Map<string, number>();
+
+    const jobs = rows.map((row) => {
+      const rawType = (row.job_type || 'General Service').trim();
+      const lowerType = rawType.toLowerCase();
+      totalByLowerName.set(lowerType, Number(row.total_in_type || 0));
+      const matchedType = typeByLowerName.get(lowerType);
+
+      const fullName =
+        [row.first_name, row.last_name].filter(Boolean).join(' ').trim() ||
+        row.company_name ||
+        'Customer';
+
+      const address = [row.address_line1, row.city, row.state, row.zip]
+        .filter(Boolean)
+        .join(', ');
+
+      const dateVal = row.completed_at || row.first_visit_start || row.created_at;
+
+      return {
+        id: row.id,
+        jobNumber: row.job_number,
+        customerName: fullName,
+        jobType: matchedType ? matchedType.name : rawType,
+        jobTypeId: matchedType ? matchedType.id : rawType,
+        address,
+        serviceDate: dateVal ? new Date(dateVal).toISOString() : new Date().toISOString(),
+        isSample: false as const,
+        ...(row.customer_phone ? { customerPhone: row.customer_phone } : {}),
+        ...(row.customer_email ? { customerEmail: row.customer_email } : {}),
+      };
+    });
+
+    const jobTypes = resolvedTypes.map((t) => ({
+      id: t.id,
+      name: t.name,
+      totalRealJobs: totalByLowerName.get(t.name.trim().toLowerCase()) ?? 0,
+    }));
+
+    return { jobTypes, jobs };
+  }
+
+  /**
+   * Searches all real non-cancelled jobs for an organization by job number (ignoring leading #),
+   * customer name, or job type name.
+   */
+  static async searchPreviewJobs(
+    orgId: string,
+    query: string,
+    limit: number = 20
+  ): Promise<
+    Array<{
+      id: string;
+      jobNumber: string;
+      customerName: string;
+      jobType: string;
+      jobTypeId: string;
+      address: string;
+      serviceDate: string;
+      isSample: false;
+      customerPhone?: string;
+      customerEmail?: string;
+    }>
+  > {
+    const rawQ = (query || '').trim();
+    const cleanQ = rawQ.replace(/^#+/, '');
+    if (!cleanQ) return [];
+
+    const take = Math.min(50, Math.max(1, limit));
+    const tokens = cleanQ.split(/\s+/).filter(Boolean);
+
+    const [orgJobTypeRows, matchingJobs] = await Promise.all([
+      prisma.jobType.findMany({
+        where: { organization_id: orgId, archived_at: null },
+        select: { id: true, name: true },
+      }),
+      prisma.job.findMany({
+        where: {
+          organization_id: orgId,
+          cancelled_at: null,
+          OR: [
+            { job_number: { contains: cleanQ, mode: 'insensitive' } },
+            { job_type: { contains: cleanQ, mode: 'insensitive' } },
+            {
+              customer: {
+                OR: [
+                  { first_name: { contains: cleanQ, mode: 'insensitive' } },
+                  { last_name: { contains: cleanQ, mode: 'insensitive' } },
+                  { company_name: { contains: cleanQ, mode: 'insensitive' } },
+                  ...(tokens.length >= 2
+                    ? [
+                        {
+                          AND: tokens.map((tok) => ({
+                            OR: [
+                              { first_name: { contains: tok, mode: 'insensitive' as const } },
+                              { last_name: { contains: tok, mode: 'insensitive' as const } },
+                            ],
+                          })),
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            },
+          ],
+        },
+        include: {
+          customer: {
+            select: {
+              first_name: true,
+              last_name: true,
+              company_name: true,
+              phone: true,
+              email: true,
+            },
+          },
+          service_location: {
+            select: {
+              address_line1: true,
+              city: true,
+              state: true,
+              zip: true,
+            },
+          },
+        },
+        orderBy: { created_at: 'desc' },
+        take,
+      }),
+    ]);
+
+    const typeByLowerName = new Map(
+      orgJobTypeRows.map((t) => [t.name.trim().toLowerCase(), t])
+    );
+
+    return matchingJobs.map((j) => {
+      const rawType = (j.job_type || 'General Service').trim();
+      const matchedType = typeByLowerName.get(rawType.toLowerCase());
+      const fullName =
+        [j.customer?.first_name, j.customer?.last_name].filter(Boolean).join(' ').trim() ||
+        j.customer?.company_name ||
+        'Customer';
+      const address = [
+        j.service_location?.address_line1,
+        j.service_location?.city,
+        j.service_location?.state,
+        j.service_location?.zip,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const dateVal = j.completed_at || j.first_visit_start || j.created_at;
+
+      return {
+        id: j.id,
+        jobNumber: j.job_number,
+        customerName: fullName,
+        jobType: matchedType ? matchedType.name : rawType,
+        jobTypeId: matchedType ? matchedType.id : rawType,
+        address,
+        serviceDate: dateVal ? new Date(dateVal).toISOString() : new Date().toISOString(),
+        isSample: false as const,
+        ...(j.customer?.phone ? { customerPhone: j.customer.phone } : {}),
+        ...(j.customer?.email ? { customerEmail: j.customer.email } : {}),
+      };
+    });
   }
 }

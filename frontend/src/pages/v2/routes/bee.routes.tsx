@@ -17,7 +17,7 @@ function BeeRouteGuard() {
 
 export function beeV2Routes() {
   return (
-    <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+    <Route element={<ProtectedRoute adminOnly />}>
       <Route element={<V2AppLayout />}>
         <Route path="/bee" element={<BeeRouteGuard />} />
       </Route>

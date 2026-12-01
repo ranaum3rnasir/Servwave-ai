@@ -20,7 +20,7 @@ export const warrantyFlow: AgentFlow = {
       line: "Before anything else, is everything from our visit on {{job.completed_date}} still working well for you?",
       branches: [
         { id: "b1", when: "Says all good", outcome: { type: "next" } },
-        { id: "b2", when: "Reports a problem", outcome: { type: "transfer" } },
+        { id: "b2", when: "Reports a problem", outcome: { type: "callback" } },
       ],
     },
     {

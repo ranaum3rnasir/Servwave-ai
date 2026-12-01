@@ -10,6 +10,14 @@ import { BeeWarrantyPlansTab } from './tabs/BeeWarrantyPlansTab';
 import { BeeDncTab } from './tabs/BeeDncTab';
 import { BeeSetupTab } from './tabs/BeeSetupTab';
 import { BeeCallDrawer } from './components/BeeCallDrawer';
+import { BeeUsageModal } from './components/BeeUsageModal';
+import {
+  useBeeMinutePacksQuery,
+  useBeePlansQuery,
+  useBeeUsageHistoryQuery,
+  useBeeUsageQuery,
+} from '@/lib/api/beeUsage';
+import { getStatusPresentation, isBeeUsagePaused } from '@/lib/bee/beeUsageConfig';
 import {
   LayoutDashboard,
   PhoneCall,
@@ -25,15 +33,11 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { useAgentStatus, useAgentDeactivateControl } from '@/lib/ai-center/agentStatus';
+import { AgentStatusChip } from '@/components/ai-center/AgentStatusChip';
+import { DeactivateConfirm } from '@/components/ai-center/AgentControls';
 import { cn } from '@/lib/utils';
 
 export const BeeAgentView: React.FC = () => {
@@ -42,28 +46,29 @@ export const BeeAgentView: React.FC = () => {
     activeTab,
     setActiveTab,
     loadMetrics,
-    metrics,
     settings,
     loadSettings,
-    toggleMasterStatus,
     setupDone,
-    isLoading,
     error,
   } = useBeeStore();
 
+  const agentStatus = useAgentStatus('bee');
+  const deactivateControl = useAgentDeactivateControl('bee');
+
   const [isStatusPopoverOpen, setIsStatusPopoverOpen] = useState(false);
   const [isDeactivateModalOpen, setIsDeactivateModalOpen] = useState(false);
-  const [isDeactivating, setIsDeactivating] = useState(false);
+  const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
 
-  const handleConfirmDeactivate = async () => {
-    try {
-      setIsDeactivating(true);
-      await toggleMasterStatus(false);
-      setIsDeactivateModalOpen(false);
-      setActiveTab('setup');
-    } finally {
-      setIsDeactivating(false);
-    }
+  const { data: beeUsage } = useBeeUsageQuery();
+  const { data: minutePacks = [] } = useBeeMinutePacksQuery();
+  const { data: planOptions = [] } = useBeePlansQuery();
+  const { data: usageHistory = [] } = useBeeUsageHistoryQuery(3);
+  const isUsagePaused = beeUsage ? isBeeUsagePaused(beeUsage.status) : false;
+  const usageBannerText = beeUsage ? getStatusPresentation(beeUsage).bannerText : undefined;
+
+  const handleConfirmDeactivate = () => {
+    setIsDeactivateModalOpen(false);
+    deactivateControl.setActive?.(false);
   };
 
   React.useEffect(() => {
@@ -93,10 +98,10 @@ export const BeeAgentView: React.FC = () => {
   const currentDoneList =
     settings?.setup_config?.setupDone && Array.isArray(settings.setup_config.setupDone)
       ? settings.setup_config.setupDone.slice(0, totalSteps)
-      : (setupDone || [1, 1, 1, 1, 1, 0, 0]).slice(0, totalSteps);
+      : (setupDone || [0, 0, 0, 0, 0, 0, 0]).slice(0, totalSteps);
   const doneCount = currentDoneList.filter((d: number) => d === 1).length;
   const isAllDone = doneCount >= totalSteps;
-  const isLive = Boolean(metrics?.isActive ?? settings?.is_active);
+  const isLive = agentStatus.status === 'active';
 
   const tabs = [
     { value: 'home', label: 'Home', icon: LayoutDashboard },
@@ -151,19 +156,11 @@ export const BeeAgentView: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Status & Actions (Spider-style Active / Deactivated mechanism) */}
+        {/* Right Status & Actions (Spider-style Active / Not active mechanism) */}
         <div className="shrink-0 flex items-center self-start sm:self-auto">
-          {error ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-danger-surface text-danger-text border border-danger-border select-none">
-              <span className="w-2 h-2 rounded-full bg-danger" />
-              Unavailable
-            </span>
-          ) : isLoading && !metrics && !settings ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-muted/60 text-muted-foreground border border-border select-none">
-              <span className="w-2 h-2 rounded-full bg-muted-foreground/60 animate-pulse" />
-              Loading...
-            </span>
-          ) : isLive ? (
+          {agentStatus.status === 'loading' ? (
+            <Skeleton className="h-9 w-36 rounded-xl" />
+          ) : agentStatus.status === 'unknown' ? null : isLive && deactivateControl.setActive ? (
             <Popover open={isStatusPopoverOpen} onOpenChange={setIsStatusPopoverOpen}>
               <PopoverTrigger asChild>
                 <Button
@@ -171,14 +168,10 @@ export const BeeAgentView: React.FC = () => {
                   variant="outline"
                   size="sm"
                   aria-label="Bee Status"
+                  disabled={deactivateControl.saving}
                   className="h-9 w-36 transition-all px-3 flex items-center justify-between cursor-pointer select-none"
                 >
-                  <div className="flex items-center gap-2 truncate">
-                    <span className="h-2 w-2 min-w-[8px] min-h-[8px] rounded-full shrink-0 bg-success" />
-                    <span className="font-bold truncate text-success-text">
-                      Active
-                    </span>
-                  </div>
+                  <AgentStatusChip state="active" />
                   <ChevronDown className="h-4 w-4 opacity-75 shrink-0 text-success-text" />
                 </Button>
               </PopoverTrigger>
@@ -210,14 +203,8 @@ export const BeeAgentView: React.FC = () => {
               </PopoverContent>
             </Popover>
           ) : (
-            <div
-              aria-label="Bee Status"
-              className="h-9 w-36 border font-bold text-xs rounded-xl transition-all shadow-xs px-3 flex items-center gap-2 bg-danger-surface border-danger-border text-danger-text select-none"
-            >
-              <span className="h-2 w-2 min-w-[8px] min-h-[8px] rounded-full shrink-0 bg-danger" />
-              <span className="font-bold truncate text-danger-text">
-                Deactivated
-              </span>
+            <div aria-label="Bee Status">
+              <AgentStatusChip state={isLive ? 'active' : 'not_active'} />
             </div>
           )}
         </div>
@@ -277,9 +264,33 @@ export const BeeAgentView: React.FC = () => {
         </div>
       )}
 
+      {/* Paused usage banner shown across every Bee tab */}
+      {isUsagePaused && usageBannerText && (
+        <div
+          role="alert"
+          className="p-3 bg-[#FEE2E2] border border-[#FECACA] text-[#7F1D1D] text-xs rounded-xl flex items-center justify-between gap-3 flex-wrap"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="font-medium">{usageBannerText}</span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setIsUsageModalOpen(true)}
+            className="h-7 px-2.5 text-xs border-[#FCA5A5] bg-white text-[#7F1D1D] hover:bg-red-50"
+          >
+            {beeUsage?.canManage ? 'Resume Bee' : 'View usage details'}
+          </Button>
+        </div>
+      )}
+
       {/* Tab Panels */}
       <div className="pt-2">
-        {activeTab === 'home' && <BeeHomeTab />}
+        {activeTab === 'home' && (
+          <BeeHomeTab onOpenUsageModal={() => setIsUsageModalOpen(true)} />
+        )}
         {activeTab === 'calls' && <BeeCallLogTab />}
         {activeTab === 'queue' && <BeeQueueTab />}
         {activeTab === 'skipped_archived' && <BeeSkippedArchivedTab />}
@@ -292,53 +303,26 @@ export const BeeAgentView: React.FC = () => {
       {/* Call Detail Right-Side Drawer */}
       <BeeCallDrawer />
 
-      {/* Deactivate Confirmation Dialog with Disclaimer */}
-      <Dialog open={isDeactivateModalOpen} onOpenChange={setIsDeactivateModalOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-destructive flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4" />
-              Deactivate Bee Warranty Agent
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              Please review what will happen when Bee is deactivated.
-            </DialogDescription>
-          </DialogHeader>
+      {/* Shared Deactivate Confirmation Dialog */}
+      <DeactivateConfirm
+        name="Bee"
+        warning={agentStatus.copy?.deactivateWarning ?? []}
+        open={isDeactivateModalOpen}
+        onOpenChange={setIsDeactivateModalOpen}
+        onConfirm={handleConfirmDeactivate}
+      />
 
-          <div className="p-3.5 rounded-xl border border-amber-300/80 bg-amber-50/70 dark:bg-amber-950/20 dark:border-amber-800 text-amber-950 dark:text-amber-200 space-y-2 text-xs">
-            <div className="font-semibold text-xs flex items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-              Deactivation Disclaimer
-            </div>
-            <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed">
-              <li>All scheduled outbound warranty calls will be paused immediately.</li>
-              <li>All previous configuration settings and setup progress will be reset to their defaults.</li>
-              <li>To activate Bee again, an administrator must review and complete all 8 setup steps and activate from the <b>Test &amp; go live</b> tab.</li>
-            </ul>
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsDeactivateModalOpen(false)}
-              disabled={isDeactivating}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="solid"
-              tone="danger"
-              size="sm"
-              onClick={handleConfirmDeactivate}
-              disabled={isDeactivating}
-              className="gap-1.5"
-            >
-              {isDeactivating ? 'Deactivating...' : 'Deactivate Bee'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Bee minutes & spending window */}
+      {beeUsage && (
+        <BeeUsageModal
+          open={isUsageModalOpen}
+          onOpenChange={setIsUsageModalOpen}
+          usage={beeUsage}
+          packs={minutePacks}
+          plans={planOptions}
+          history={usageHistory}
+        />
+      )}
     </div>
   );
 };

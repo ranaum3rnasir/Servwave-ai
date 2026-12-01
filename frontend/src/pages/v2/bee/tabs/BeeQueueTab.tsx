@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom';
 import type { ColumnDef, VisibilityState } from '@tanstack/react-table';
 import { useBeeStore } from '@/stores/beeStore';
+import { useBeeUsageQuery } from '@/lib/api/beeUsage';
+import { BEE_USAGE_COPY, isBeeUsagePaused } from '@/lib/bee/beeUsageConfig';
 import { BeeQueueItem } from '@/lib/api/bee';
 import {
   PhoneForwarded,
@@ -207,6 +209,8 @@ export function formatQueueScheduledTime(item: BeeQueueItem, defaultTz: string =
 export const BeeQueueTab: React.FC = () => {
   const navigate = useNavigate();
   const { queueItems, loadQueue, callNow, skipQueueItem, rescheduleQueueItem } = useBeeStore();
+  const { data: beeUsage } = useBeeUsageQuery();
+  const isUsagePaused = beeUsage ? isBeeUsagePaused(beeUsage.status) : false;
   const [actingId, setActingId] = useState<string | null>(null);
 
   // Manual Reschedule state
@@ -687,7 +691,9 @@ export const BeeQueueTab: React.FC = () => {
               size="sm"
               className="h-7 px-2.5 text-xs gap-1 shrink-0 cursor-pointer"
               onClick={() => handleCallNow(item.id)}
-              disabled={actingId === item.id}
+              disabled={actingId === item.id || isUsagePaused}
+              disabledReason={isUsagePaused ? BEE_USAGE_COPY.pausedCallNowTooltip : undefined}
+              title={isUsagePaused ? BEE_USAGE_COPY.pausedCallNowTooltip : undefined}
             >
               <PhoneForwarded className="h-3 w-3" />
               Call Now

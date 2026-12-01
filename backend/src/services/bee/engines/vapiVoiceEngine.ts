@@ -271,7 +271,13 @@ function resolveVapiVoiceConfig(voiceId?: string, personaName?: string): {
     return { provider: 'openai', voiceId: rawVoice.toLowerCase() };
   }
 
-  // Preset mappings from ServWave UI
+  // If a 20+ alphanumeric string is provided, treat as an ElevenLabs voice ID (ElevenLabs Turbo v2.5 model).
+  // Must run BEFORE legacy persona fallbacks so custom ElevenLabs IDs are never overridden by persona names like "Bee" or "Emma".
+  if (/^[a-zA-Z0-9]{18,32}$/.test(rawVoice)) {
+    return { provider: '11labs', voiceId: rawVoice, model: 'eleven_turbo_v2_5' };
+  }
+
+  // Preset mappings from ServWave UI (legacy fallback when no explicit voice ID was matched)
   if (rawVoice === 'friendly_female_1' || persona.includes('emma') || persona.includes('bee')) {
     return { provider: 'openai', voiceId: 'nova' };
   }
@@ -283,11 +289,6 @@ function resolveVapiVoiceConfig(voiceId?: string, personaName?: string): {
   }
   if (rawVoice === 'authoritative_male_2' || persona.includes('david')) {
     return { provider: 'openai', voiceId: 'echo' };
-  }
-
-  // If a 20+ alphanumeric string is provided, treat as an ElevenLabs voice ID (ElevenLabs Turbo v2.5 model)
-  if (/^[a-zA-Z0-9]{18,32}$/.test(rawVoice)) {
-    return { provider: '11labs', voiceId: rawVoice, model: 'eleven_turbo_v2_5' };
   }
 
   return { provider: 'openai', voiceId: 'nova' };

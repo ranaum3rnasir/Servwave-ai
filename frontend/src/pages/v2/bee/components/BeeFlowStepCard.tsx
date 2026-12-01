@@ -1,5 +1,6 @@
 import React from 'react';
 import { Step, Objection, Branch } from '@/lib/bee/agentFlow';
+import type { BeePlanItem } from '@/lib/api/bee';
 import { BeeScriptEditor } from './BeeScriptEditor';
 import { BeeFlowBranchRow } from './BeeFlowBranchRow';
 import { cn } from '@/lib/utils';
@@ -10,6 +11,7 @@ import {
   ArrowDown,
   Trash2,
   Plus,
+  Check,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -27,6 +29,8 @@ export interface BeeFlowStepCardProps {
   onMoveDown: () => void;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  availablePlans?: BeePlanItem[];
+  onManagePlans?: () => void;
 }
 
 export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
@@ -42,6 +46,8 @@ export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
   onMoveDown,
   canMoveUp,
   canMoveDown,
+  availablePlans = [],
+  onManagePlans,
 }) => {
   const handleAddBranch = () => {
     const newBranch: Branch = {
@@ -226,24 +232,79 @@ export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
           <div className="border border-dashed border-[#CBD5E1] rounded-[12px] p-[12px] px-[14px] flex flex-col gap-2.5 mt-1 bg-white">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-[13px] font-bold text-[#0F172A]">Plans Bee can offer</span>
-              <a href="#" className="text-[13px] font-semibold text-[#1D4ED8] hover:text-[#1E3A8A]">
+              <button
+                type="button"
+                onClick={() => onManagePlans?.()}
+                className="text-[13px] font-semibold text-[#1D4ED8] hover:text-[#1E3A8A]"
+              >
                 Manage in Warranty Plans
-              </a>
+              </button>
             </div>
             <div className="flex flex-wrap gap-2">
-              <span className="text-[13px] font-semibold border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] rounded-[8px] px-2.5 py-1.5">
-                1-Year Extension · $199/yr or $19/mo
-              </span>
-              <span className="text-[13px] font-semibold border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] rounded-[8px] px-2.5 py-1.5">
-                2-Year Complete Protection · $349
-              </span>
-              <span className="text-[13px] font-semibold border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] rounded-[8px] px-2.5 py-1.5">
-                Early renewal: 10% off
-              </span>
+              {availablePlans.length > 0 ? (
+                availablePlans.map((plan) => {
+                  const selectedIds = Array.isArray(step.selectedPlanIds)
+                    ? step.selectedPlanIds
+                    : availablePlans.map((p) => p.id);
+                  const isSelected = selectedIds.includes(plan.id);
+                  const termLabel =
+                    plan.duration_months % 12 === 0
+                      ? `${plan.duration_months / 12}-Year`
+                      : `${plan.duration_months} mo`;
+                  return (
+                    <button
+                      key={plan.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        const nextIds = isSelected
+                          ? selectedIds.filter((id) => id !== plan.id)
+                          : [...selectedIds, plan.id];
+                        onUpdate({ ...step, selectedPlanIds: nextIds });
+                      }}
+                      className={cn(
+                        'text-[13px] font-semibold border rounded-[8px] px-2.5 py-1.5 inline-flex items-center gap-1.5 transition-colors',
+                        isSelected
+                          ? 'border-[#0F172A] bg-[#F8FAFC] text-[#0F172A]'
+                          : 'border-[#E2E8F0] bg-white text-slate-400 opacity-65 hover:opacity-90'
+                      )}
+                    >
+                      {isSelected && <Check className="h-3.5 w-3.5 text-[#0F172A] shrink-0" />}
+                      <span>
+                        {plan.name} · ${Number(plan.price)}/{termLabel}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <span className="text-[12px] text-slate-500">
+                  No active warranty plans found. Add plans in Warranty Plans.
+                </span>
+              )}
+              {(() => {
+                const earlyRenewalSelected = step.includeEarlyRenewal !== false;
+                return (
+                  <button
+                    type="button"
+                    aria-pressed={earlyRenewalSelected}
+                    onClick={() =>
+                      onUpdate({ ...step, includeEarlyRenewal: !earlyRenewalSelected })
+                    }
+                    className={cn(
+                      'text-[13px] font-semibold border rounded-[8px] px-2.5 py-1.5 inline-flex items-center gap-1.5 transition-colors',
+                      earlyRenewalSelected
+                        ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#92400E]'
+                        : 'border-[#E2E8F0] bg-white text-slate-400 opacity-65 hover:opacity-90'
+                    )}
+                  >
+                    {earlyRenewalSelected && (
+                      <Check className="h-3.5 w-3.5 text-[#92400E] shrink-0" />
+                    )}
+                    <span>Early renewal: 10% off</span>
+                  </button>
+                );
+              })()}
             </div>
-            <span className="text-[12px] text-[#475569]">
-              Pulled live from Warranty Plans, so prices are never typed twice.
-            </span>
           </div>
         )}
       </div>

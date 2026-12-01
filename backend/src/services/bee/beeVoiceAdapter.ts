@@ -463,6 +463,7 @@ export class BeeVoiceAdapter {
 
     const companyName = org?.name || 'Our Service Team';
     const plans: Plan[] = activePlans.map((p) => ({
+      id: p.id,
       name: p.name,
       price: `$${Number(p.price)}`,
       term: `${p.duration_months} months`,
@@ -548,7 +549,7 @@ export class BeeVoiceAdapter {
       agentId: agent.id,
       name: agent.name || `${agent.persona_name || 'Emma'} - ${agent.trade_focus || 'Agent'}`,
       personaName: agent.persona_name || 'Emma',
-      voiceId: agent.voice_id || 'friendly_female_1',
+      voiceId: agent.voice_id || 'bxiObU1YDrf7lrFAyV99',
       tradeFocus: agent.trade_focus || 'General Service',
       language: agent.language || 'English (US)',
       tone: agent.tone || 'Warm, helpful, and consultative',
@@ -732,7 +733,7 @@ export class BeeVoiceAdapter {
           payload.agentName ||
           `${payload.agentPersona || 'Emma'} - ${payload.tradeFocus || 'Agent'}`,
         personaName: payload.agentPersona || 'Emma',
-        voiceId: payload.voiceId || 'friendly_female_1',
+        voiceId: payload.voiceId || 'bxiObU1YDrf7lrFAyV99',
         tradeFocus: payload.tradeFocus || 'General Service',
         language: payload.agentLanguage || 'English (US)',
         tone: payload.agentTone || 'Warm, helpful, and consultative',

@@ -2,12 +2,20 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { useBeeStore } from '@/stores/beeStore';
 import {
+  beeApi,
   BeeAgentItem,
   BeeAgentConversationFlow,
   BeeTestCallResponse,
   BeeSampleJobContext,
 } from '@/lib/api/bee';
 import { BeeJobSearchSelect } from '../components/BeeJobSearchSelect';
+import { PreviewJobPicker } from '../components/PreviewJobPicker';
+import {
+  PreviewJob,
+  PreviewJobTypeMeta,
+  buildDefaultPreviewGroups,
+  pickDefaultPreviewJob,
+} from '@/lib/bee/previewJobPicker';
 import {
   Plus,
   Play,
@@ -32,6 +40,7 @@ import {
   Sparkles,
   ArrowLeft,
   ArrowRight,
+  Info,
 } from 'lucide-react';
 import {
   JOB_DYNAMIC_VARIABLES,
@@ -52,11 +61,23 @@ import {
   Outcome,
   VARIABLES,
   validateFlow,
-  compilePrompt,
 } from '@/lib/bee/agentFlow';
 import { warrantyFlow as DEFAULT_AGENT_FLOW } from '@/lib/bee/exampleFlow';
 import { BeeScriptEditor } from '../components/BeeScriptEditor';
 import { BeeFlowStepCard } from '../components/BeeFlowStepCard';
+import { BeeObjectionAfterSelect } from '../components/BeeObjectionAfterSelect';
+import { BookingModal, type BookingTarget } from '@/components/ai-center/BookingModal';
+import { AI_AGENTS } from '@/lib/ai-center/agents';
+
+const DEFAULT_BEE_AGENT_LIMIT = 5;
+const BEE_CATALOG_AGENT = AI_AGENTS.find((a) => a.id === 'emily');
+const BEE_BOOKING_TARGET: BookingTarget = {
+  agentId: BEE_CATALOG_AGENT?.id ?? 'emily',
+  name: BEE_CATALOG_AGENT?.name ?? 'Bee',
+  role: BEE_CATALOG_AGENT?.role ?? 'AI Warranty Upseller',
+  initial: 'B',
+  color: BEE_CATALOG_AGENT?.avatarColor ?? '#10B981',
+};
 import { Heading } from '@/ui-kit/components/ui/heading';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -222,102 +243,60 @@ export interface ElevenLabsVoiceOption {
 export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
   // ── Female Voices ──
   {
-    id: 'EXAVITQu4vr4xnSDxMaL',
-    name: 'Sarah',
+    id: 'bxiObU1YDrf7lrFAyV99',
+    name: 'Ashley',
     gender: 'Female',
-    accent: 'American · Professional',
-    description: 'Warm, confident, and reassuring; ideal for warranty customer care',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/EXAVITQu4vr4xnSDxMaL/01a3e33c-6e99-4ee7-8543-ff2216a32186.mp3',
+    accent: 'American · Young & Energetic',
+    description: 'Young, energetic, and engaging female voice',
+    previewUrl:
+      'https://storage.googleapis.com/eleven-public-prod/database/workspace/15682eb6c1c24fbbafbaf263d560dcff/voices/bxiObU1YDrf7lrFAyV99/53MTM7dRlSHo8IsE5F9z.mp3',
   },
   {
-    id: 'hpp4J3VqNfWAUOO0d1Us',
-    name: 'Bella',
+    id: 'gYGXjks6FzTWwNQ6X7hC',
+    name: 'Monique',
     gender: 'Female',
-    accent: 'American · Warm & Bright',
-    description: 'Polished, articulate, and friendly with crisp diction',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/hpp4J3VqNfWAUOO0d1Us/dab0f5ba-3aa4-48a8-9fad-f138fea1126d.mp3',
+    accent: 'American · Empathetic & Calm',
+    description: 'Calm, empathetic, and nurturing conversational female voice',
+    previewUrl:
+      'https://storage.googleapis.com/eleven-public-prod/database/workspace/a81b7e9e88e04fb98dfa6b89671d2b67/voices/gYGXjks6FzTWwNQ6X7hC/EhiqACnKZJIvhLzfUGMA.mp3',
   },
   {
-    id: 'Xb7hH8MSUJpSbSDYk0k2',
-    name: 'Alice',
+    id: 'EzYPtQ0Q95D22ZYQsPLX',
+    name: 'Hope',
     gender: 'Female',
-    accent: 'British · Sophisticated',
-    description: 'Engaging, clear, and professional with a refined British accent',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/Xb7hH8MSUJpSbSDYk0k2/d10f7534-11f6-41fe-a012-2de1e482d336.mp3',
-  },
-  {
-    id: 'XrExE9yKIg1WjnnlVkGX',
-    name: 'Matilda',
-    gender: 'Female',
-    accent: 'American · Warm Alto',
-    description: 'Rich, soothing alto tone with a reassuring consultative feel',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/XrExE9yKIg1WjnnlVkGX/b930e18d-6b4d-466e-bab2-0ae97c6d8535.mp3',
-  },
-  {
-    id: 'pFZP5JQG7iQjIQuC4Bku',
-    name: 'Lily',
-    gender: 'Female',
-    accent: 'British · Velvety',
-    description: 'Velvety, calm, and friendly British voice with gentle warmth',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/pFZP5JQG7iQjIQuC4Bku/89b68b35-b3dd-4348-a84a-a3c13a3c2b30.mp3',
-  },
-  {
-    id: 'cgSgspJ2msm6clMCkdW9',
-    name: 'Jessica',
-    gender: 'Female',
-    accent: 'American · Playful & Upbeat',
-    description: 'Energetic, approachable, and engaging customer-first delivery',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/cgSgspJ2msm6clMCkdW9/56a97bf8-b69b-448f-846c-c3a11683d45a.mp3',
+    accent: 'American · Natural & Relatable',
+    description: 'Effortlessly natural, professional, and refreshingly human agent voice',
+    previewUrl:
+      'https://storage.googleapis.com/eleven-public-prod/database/workspace/e219aba9bd7442daa87c084f511be4f3/voices/EzYPtQ0Q95D22ZYQsPLX/lwGHr3yG0Y2jE92hzlua.mp3',
   },
 
   // ── Male Voices ──
   {
-    id: 'pNInz6obpgDQGcFmaJgB',
-    name: 'Adam',
+    id: 'eVbXsk380msCd98VvvmQ',
+    name: 'Brady',
     gender: 'Male',
-    accent: 'American · Deep & Confident',
-    description: 'Deep, grounded, and narrative with a strong consultative presence',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/pNInz6obpgDQGcFmaJgB/d6905d7a-dd26-4187-bfff-1bd3a5ea7cac.mp3',
+    accent: 'American · Warm & Engaging',
+    description: 'Clear, encouraging, and confident male voice with easy warmth',
+    previewUrl:
+      'https://api.us.elevenlabs.io/v1/voices/eVbXsk380msCd98VvvmQ/previews/audio?payload=eyJ2b2ljZV9zb3VyY2UiOiJjdXN0b20iLCJ3b3Jrc3BhY2VfaWQiOiI1MTRkOTRlOTI0MWM0OGU4Yjc5MDUzNzU3MjljNDM2ZiIsImZpbGVuYW1lIjoiSHhjaXFOb3R0ZjNLMEs0MUtubVcubXAzIiwidGltZXN0YW1wIjoxNzk2MDQwMDAwMDAwMDAwfQ%3D%3D',
   },
   {
-    id: 'CwhRBWXzGAHq8TQ4Fs17',
-    name: 'Roger',
+    id: '8GmsjNWRZ3Rk8VmRpvBZ',
+    name: 'Daniel',
     gender: 'Male',
-    accent: 'American · Casual & Classy',
-    description: 'Easy-going, resonant, and natural for conversational outreach',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/CwhRBWXzGAHq8TQ4Fs17/58ee3ff5-f6f2-4628-93b8-e38eb31806b0.mp3',
+    accent: 'American · Warm & Confident',
+    description: 'Warm, confident, and compelling baritone with clear articulation',
+    previewUrl:
+      'https://storage.googleapis.com/eleven-public-prod/database/workspace/77c87c6612e1409888fc6cfe07c0b8b9/voices/8GmsjNWRZ3Rk8VmRpvBZ/eEtpKIchcT1v3m5g3xwX.mp3',
   },
   {
-    id: 'cjVigY5qzO86Huf0OWal',
-    name: 'Eric',
+    id: 'UL7YtIO1odGIVqCrjI0U',
+    name: 'Rich',
     gender: 'Male',
-    accent: 'American · Smooth Tenor',
-    description: 'Polished, authoritative tenor tailored for business service calls',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/cjVigY5qzO86Huf0OWal/d098fda0-6456-4030-b3d8-63aa048c9070.mp3',
-  },
-  {
-    id: 'iP95p4xoKVk53GoZ742B',
-    name: 'Chris',
-    gender: 'Male',
-    accent: 'American · Down-to-Earth',
-    description: 'Friendly, relatable, and authentic blue-collar service warmth',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/iP95p4xoKVk53GoZ742B/3f4bde72-cc48-40dd-829f-57fbf906f4d7.mp3',
-  },
-  {
-    id: 'bIHbv24MWmeRgasZH58o',
-    name: 'Will',
-    gender: 'Male',
-    accent: 'American · Relaxed',
-    description: 'Chill, approachable, and steady pacing for check-ins',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/bIHbv24MWmeRgasZH58o/8caf8f3d-ad29-4980-af41-53f20c72d7a4.mp3',
-  },
-  {
-    id: 'pqHfZKP75CvOlQylNhV4',
-    name: 'Bill',
-    gender: 'Male',
-    accent: 'American · Mature & Grounded',
-    description: 'Experienced, trustworthy, and comforting voice that builds rapport',
-    previewUrl: 'https://storage.googleapis.com/eleven-public-prod/premade/voices/pqHfZKP75CvOlQylNhV4/d782b3ff-84ba-4029-848c-acf01285524d.mp3',
+    accent: 'American · Casual & Natural',
+    description: 'Casual, natural young adult voice ideal for conversational support',
+    previewUrl:
+      'https://storage.googleapis.com/eleven-public-prod/database/user/0hzwBFRkRZgXwjO0ke22KFczxRB2/voices/UL7YtIO1odGIVqCrjI0U/QbkTVAfj23ffwdhinQ6d.mp3',
   },
 ];
 
@@ -410,10 +389,14 @@ export const BeeAgentsTab: React.FC = () => {
     agents,
     availableNumbers,
     sampleJobs,
+    plans,
     agentCompanyName,
+    agentLimit: storeAgentLimit,
     settings,
     loadAgents,
     loadSettings,
+    loadPlans,
+    setActiveTab,
     updateSettings,
     createAgent,
     updateAgent,
@@ -430,7 +413,8 @@ export const BeeAgentsTab: React.FC = () => {
 
   // Agent Form Fields (Step 1: Basics - only Agent Name, Voice, Language, Tone)
   const [name, setName] = useState('Commercial Care - Fire Doors');
-  const [voiceId, setVoiceId] = useState('21m00Tcm4TlvDq8ikWAM');
+  const [personaName, setPersonaName] = useState(DEFAULT_ELEVENLABS_VOICE.name);
+  const [voiceId, setVoiceId] = useState(DEFAULT_ELEVENLABS_VOICE.id);
   const [tone, setTone] = useState('Warm, consultative, empathetic');
   const [isActive, setIsActive] = useState(true);
 
@@ -497,116 +481,107 @@ export const BeeAgentsTab: React.FC = () => {
   const [isQuickTestOpen, setIsQuickTestOpen] = useState(false);
   const [quickTestAgent, setQuickTestAgent] = useState<BeeAgentItem | null>(null);
 
+  // Agent Limit & Support Booking Modal state
+  const [isLimitModalOpen, setIsLimitModalOpen] = useState(false);
+  const [bookingTarget, setBookingTarget] = useState<BookingTarget | null>(null);
+
   // ── Call Flow Builder State (Step 2) ──
   const [agentFlow, setAgentFlow] = useState<AgentFlow>(DEFAULT_AGENT_FLOW);
   const [flowTab, setFlowTab] = useState<'steps' | 'objections'>('steps');
   const [expandedStepId, setExpandedStepId] = useState<string>(DEFAULT_AGENT_FLOW.steps[0]?.id ?? '');
-  const [previewMode, setPreviewMode] = useState<'sounds' | 'prompt'>('sounds');
-  const [previewCustomerIdx, setPreviewCustomerIdx] = useState<number>(0);
+  const [previewJobTypes, setPreviewJobTypes] = useState<PreviewJobTypeMeta[]>([]);
+  const [defaultPreviewRealJobs, setDefaultPreviewRealJobs] = useState<PreviewJob[]>([]);
+  const [selectedFlowPreviewJob, setSelectedFlowPreviewJob] = useState<PreviewJob | null>(() =>
+    pickDefaultPreviewJob(buildDefaultPreviewGroups([], []))
+  );
+  const [selectedTestCallPreviewJob, setSelectedTestCallPreviewJob] = useState<PreviewJob | null>(null);
+  const [isLoadingPreviewJobs, setIsLoadingPreviewJobs] = useState(false);
 
-  // Preview sample customers
-  const previewCustomers = useMemo(() => {
-    const mockCustomers = [
-      { name: 'Umer', jobNum: 'J00187' },
-      { name: 'Ayesha', jobNum: 'J00182' },
-      { name: 'David', jobNum: 'J00181' },
-    ];
-    if (sampleJobs.length > 0) {
-      return sampleJobs.slice(0, 3).map((j, idx) => ({
-        name: j.customer_name?.split(' ')[0] || mockCustomers[idx]?.name || 'Customer',
-        jobNum: formatJobNumber(j.job_number) || mockCustomers[idx]?.jobNum || `J0000${idx + 1}`,
-      }));
-    }
-    return mockCustomers;
-  }, [sampleJobs]);
+  // Load grouped preview jobs (2 newest real jobs per job type) when the editor opens
+  useEffect(() => {
+    if (!isEditorOpen) return;
+    let cancelled = false;
+    setIsLoadingPreviewJobs(true);
+    beeApi
+      .getPreviewJobs()
+      .then((res) => {
+        if (cancelled) return;
+        const types = res.jobTypes || [];
+        const jobs = res.jobs || [];
+        setPreviewJobTypes(types);
+        setDefaultPreviewRealJobs(jobs);
+        const groups = buildDefaultPreviewGroups(types, jobs);
+        const defaultPick = pickDefaultPreviewJob(groups);
+        if (defaultPick) {
+          setSelectedFlowPreviewJob(defaultPick);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          const mappedFromSampleJobs: PreviewJob[] = (sampleJobs || []).map((j) => ({
+            id: j.id,
+            jobNumber: j.job_number,
+            customerName: j.customer_name || 'Customer',
+            jobType: j.job_type || 'General Service',
+            jobTypeId: j.job_type || 'General Service',
+            address: j.service_address || '',
+            serviceDate: j.warranty_end_date || new Date().toISOString(),
+            isSample: false,
+            customerPhone: j.customer_phone,
+          }));
+          setDefaultPreviewRealJobs(mappedFromSampleJobs);
+          const fallbackGroups = buildDefaultPreviewGroups([], mappedFromSampleJobs);
+          setSelectedFlowPreviewJob((prev) => prev ?? pickDefaultPreviewJob(fallbackGroups));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPreviewJobs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditorOpen]);
 
   // Per-customer variable values for live preview interpolation
   const previewVarValues = useMemo(() => {
-    const mocks: Array<Record<string, string>> = [
-      {
-        'customer.first_name': 'Umer',
-        'customer.last_name': 'Nasir',
-        'customer.email': 'umer@example.com',
-        'customer.phone': '+1 (555) 234-5678',
-        'agent.name': ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name || 'Sarah',
-        'company.name': agentCompanyName || 'ServWave',
-        'job.number': 'J00187',
-        'job.type': 'HVAC Service',
-        'job.equipment': 'HVAC split system',
-        'job.service_address': '14 Garden Road',
-        'job.completed_date': 'March 4',
-        'job.assigned_team': 'Dave Tech',
-        'warranty.plan_name': 'Basic Parts',
-        'warranty.end_date': 'December 2',
-        'warranty.days_left': '14',
-        'offer.early_discount': '10%',
-        'invoice.date': 'March 6',
-        'invoice.total': '$240',
-      },
-      {
-        'customer.first_name': 'Ayesha',
-        'customer.last_name': 'Khan',
-        'customer.email': 'ayesha@example.com',
-        'customer.phone': '+1 (555) 345-6789',
-        'agent.name': ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name || 'Sarah',
-        'company.name': agentCompanyName || 'ServWave',
-        'job.number': 'J00182',
-        'job.type': 'Plumbing Service',
-        'job.equipment': 'tankless water heater',
-        'job.service_address': '27 Canal View',
-        'job.completed_date': 'April 18',
-        'job.assigned_team': 'Team North',
-        'warranty.plan_name': 'Full Protection',
-        'warranty.end_date': 'December 9',
-        'warranty.days_left': '21',
-        'offer.early_discount': '10%',
-        'invoice.date': 'April 20',
-        'invoice.total': '$310',
-      },
-      {
-        'customer.first_name': 'David',
-        'customer.last_name': 'Brown',
-        'customer.email': 'david@example.com',
-        'customer.phone': '+1 (555) 456-7890',
-        'agent.name': ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name || 'Sarah',
-        'company.name': agentCompanyName || 'ServWave',
-        'job.number': 'J00181',
-        'job.type': 'Commercial Cooling',
-        'job.equipment': 'rooftop AC unit',
-        'job.service_address': '3 Harbor Street',
-        'job.completed_date': 'May 2',
-        'job.assigned_team': 'Team South',
-        'warranty.plan_name': 'Premium Annual',
-        'warranty.end_date': 'December 15',
-        'warranty.days_left': '27',
-        'offer.early_discount': '10%',
-        'invoice.date': 'May 5',
-        'invoice.total': '$420',
-      },
-    ];
+    const resolvedPersona =
+      personaName.trim() ||
+      ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name ||
+      'Ashley';
+    const pj = selectedFlowPreviewJob;
+    const nameParts = (pj?.customerName || 'Ayesha Malik').trim().split(/\s+/);
+    const firstName = nameParts[0] || 'Customer';
+    const lastName = nameParts.slice(1).join(' ') || '';
+    const formattedServiceDate = pj?.serviceDate
+      ? (() => {
+          const d = new Date(pj.serviceDate);
+          return Number.isNaN(d.getTime())
+            ? 'March 4'
+            : d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+        })()
+      : 'March 4';
 
-    const idx = previewCustomerIdx;
-    const j = sampleJobs[idx];
-    if (j) {
-      const fallback = mocks[idx] || mocks[0]!;
-      return {
-        ...fallback,
-        'customer.first_name': j.customer_name?.split(' ')[0] || fallback['customer.first_name']!,
-        'customer.last_name': j.customer_name?.split(' ').slice(1).join(' ') || fallback['customer.last_name']!,
-        'customer.phone': j.customer_phone || fallback['customer.phone']!,
-        'job.number': formatJobNumber(j.job_number) || fallback['job.number']!,
-        'job.type': j.job_type || fallback['job.type']!,
-        'job.equipment': j.job_type || fallback['job.equipment']!,
-        'job.service_address': j.service_address || fallback['job.service_address']!,
-        'warranty.end_date': j.warranty_end_date
-          ? new Date(j.warranty_end_date).toLocaleDateString([], { month: 'long', day: 'numeric' })
-          : fallback['warranty.end_date']!,
-        'agent.name': ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name || 'Sarah',
-        'company.name': agentCompanyName || 'ServWave',
-      };
-    }
-    return mocks[idx] || mocks[0]!;
-  }, [previewCustomerIdx, sampleJobs, voiceId, agentCompanyName]);
+    return {
+      'customer.first_name': firstName,
+      'customer.last_name': lastName,
+      'customer.email': pj?.customerEmail || 'customer@example.com',
+      'customer.phone': pj?.customerPhone || '+1 (555) 234-5678',
+      'agent.name': resolvedPersona,
+      'company.name': agentCompanyName || 'ServWave',
+      'job.number': (pj?.jobNumber || 'SAMPLE-01').replace(/^#+/, ''),
+      'job.type': pj?.jobType || 'HVAC Service',
+      'job.equipment': pj?.jobType || 'HVAC Service',
+      'job.service_address': pj?.address || '14 Garden Road, Austin, TX 78704',
+      'job.completed_date': formattedServiceDate,
+      'job.assigned_team': pj?.assignedTeam || 'Dave Tech',
+      'warranty.plan_name': pj?.warrantyPlanName || 'Basic Parts',
+      'warranty.end_date': pj?.warrantyEndDate || 'December 2',
+      'warranty.days_left': pj?.warrantyDaysLeft || '14',
+      'offer.early_discount': '10%',
+      'invoice.date': formattedServiceDate,
+      'invoice.total': pj?.invoiceTotal || '$240',
+    } as Record<string, string>;
+  }, [selectedFlowPreviewJob, personaName, voiceId, agentCompanyName]);
 
   // Interpolate line with amber highlights
   const interpolateLine = (line: string): Array<{ text: string; isVar: boolean }> => {
@@ -695,7 +670,13 @@ export const BeeAgentsTab: React.FC = () => {
   useEffect(() => {
     loadAgents();
     loadSettings();
-  }, [loadAgents, loadSettings]);
+    loadPlans();
+  }, [loadAgents, loadSettings, loadPlans]);
+
+  const activeWarrantyPlans = useMemo(
+    () => (plans || []).filter((p) => p.is_active),
+    [plans]
+  );
 
   useEffect(() => {
     if (settings) {
@@ -813,12 +794,19 @@ export const BeeAgentsTab: React.FC = () => {
     }
   };
 
+  const maxBeeAgents = storeAgentLimit ?? DEFAULT_BEE_AGENT_LIMIT;
+
   const openCreateModal = () => {
+    if (agents.length >= maxBeeAgents) {
+      setIsLimitModalOpen(true);
+      return;
+    }
     setEditingAgentId(null);
     setEditorError(null);
     setSectionErrors({});
     setName('Warranty Care Specialist');
     setVoiceId(DEFAULT_ELEVENLABS_VOICE.id);
+    setPersonaName(DEFAULT_ELEVENLABS_VOICE.name);
     setTone('Warm, consultative, empathetic');
     setIsActive(true);
     setSelectedJobFields([...DEFAULT_JOB_CONTEXT_FIELDS]);
@@ -846,7 +834,9 @@ export const BeeAgentsTab: React.FC = () => {
         v.id === agent.voice_id ||
         v.name.toLowerCase() === (agent.persona_name || '').toLowerCase()
     );
-    setVoiceId(matchedVoice ? matchedVoice.id : DEFAULT_ELEVENLABS_VOICE.id);
+    const resolvedVoice = matchedVoice || DEFAULT_ELEVENLABS_VOICE;
+    setVoiceId(resolvedVoice.id);
+    setPersonaName(agent.persona_name?.trim() || resolvedVoice.name);
     setTone(agent.tone || 'Warm, consultative, empathetic');
     setIsActive(agent.is_active ?? true);
     setSelectedJobFields(
@@ -871,6 +861,10 @@ export const BeeAgentsTab: React.FC = () => {
   };
 
   const handleDuplicate = async (agent: BeeAgentItem) => {
+    if (agents.length >= maxBeeAgents) {
+      setIsLimitModalOpen(true);
+      return;
+    }
     try {
       const payload: Partial<BeeAgentItem> = {
         name: `${agent.name} (Copy)`,
@@ -1031,9 +1025,18 @@ export const BeeAgentsTab: React.FC = () => {
         custom_instructions: conversationFlow.custom_instructions,
       };
 
+      const resolvedPersonaName = personaName.trim() || selectedVoiceObj.name;
+      const syncedFlow: AgentFlow = {
+        ...agentFlow,
+        persona: {
+          ...agentFlow.persona,
+          agentName: resolvedPersonaName,
+        },
+      };
+
       const payload: Partial<BeeAgentItem> = {
         name: name.trim(),
-        persona_name: selectedVoiceObj.name,
+        persona_name: resolvedPersonaName,
         voice_id: voiceId,
         language: 'English',
         languages: ['English'],
@@ -1041,7 +1044,7 @@ export const BeeAgentsTab: React.FC = () => {
         voice_engine: engineProvider || 'vapi',
         is_active: targetIsActive,
         job_context_fields: finalJobFields,
-        flow: agentFlow,
+        flow: syncedFlow,
         conversation_flow: derivedConversationFlow,
         warranty_offer_pitch: derivedConversationFlow.warranty_offer_pitch,
         new_work_pitch: derivedConversationFlow.new_work_pitch,
@@ -1055,6 +1058,11 @@ export const BeeAgentsTab: React.FC = () => {
       setIsEditorOpen(false);
       toast.success(targetIsActive ? 'Agent deployed successfully' : 'Agent saved as draft');
     } catch (err: any) {
+      if (err?.response?.data?.code === 'BEE_AGENT_LIMIT_EXCEEDED') {
+        setIsEditorOpen(false);
+        setIsLimitModalOpen(true);
+        return;
+      }
       setEditorError(
         err.response?.data?.error || err.message || 'Failed to save agent'
       );
@@ -1421,41 +1429,39 @@ export const BeeAgentsTab: React.FC = () => {
       <Dialog open={isEditorOpen} onOpenChange={setIsEditorOpen}>
         <DialogContent className="max-w-[1360px] w-full max-h-[94vh] flex flex-col p-0 overflow-hidden bg-white sm:rounded-[20px] border border-[#E2E8F0] shadow-2xl">
           {/* Modal Header */}
-          <div className="shrink-0 px-8 pt-6 pb-0 border-b border-[#E2E8F0] bg-white flex flex-col gap-4">
-            <div className="pb-4 border-b border-[#E2E8F0] flex items-center gap-3">
-              <h1 className="text-[24px] font-extrabold text-[#0F172A] tracking-[-0.01em] m-0">
-                {name || 'New agent'}
-              </h1>
+          <div className="shrink-0 px-6 pt-6 pb-0 bg-white flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-3 pr-8">
+              <input
+                type="text"
+                aria-label="Agent Name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="New agent"
+                className="text-[24px] font-extrabold text-[#0F172A] tracking-[-0.01em] bg-transparent border border-transparent hover:border-slate-200 focus:border-slate-300 focus:bg-slate-50/60 rounded-lg px-2 py-0.5 -ml-2 outline-none transition-colors w-full max-w-[480px]"
+              />
 
-              <button
-                type="button"
-                onClick={() => setIsActive(!isActive)}
-                title={`Click to set as ${isActive ? 'Draft' : 'Active'}`}
-                className="cursor-pointer select-none focus:outline-none focus:ring-2 focus:ring-primary/20 rounded-full transition-transform active:scale-95"
+              <Badge
+                tone={isActive ? 'success' : 'neutral'}
+                variant="outline"
+                className={cn(
+                  'rounded-full px-3 py-1 text-xs font-semibold shrink-0 select-none border inline-flex items-center gap-1.5',
+                  isActive
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                )}
               >
-                <Badge
-                  tone={isActive ? 'success' : 'neutral'}
-                  variant="outline"
+                <span
                   className={cn(
-                    'rounded-full px-3 py-1 text-xs font-semibold shrink-0 cursor-pointer select-none border transition-colors inline-flex items-center gap-1.5',
-                    isActive
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100/80'
-                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/80'
+                    'w-2 h-2 rounded-full',
+                    isActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
                   )}
-                >
-                  <span
-                    className={cn(
-                      'w-2 h-2 rounded-full',
-                      isActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
-                    )}
-                  />
-                  <span>{isActive ? 'Active' : 'Draft'}</span>
-                </Badge>
-              </button>
+                />
+                <span>{isActive ? 'Active' : 'Draft'}</span>
+              </Badge>
             </div>
 
             {/* Stepper Nav */}
-            <nav aria-label="Setup steps" className="flex items-center gap-7 flex-wrap">
+            <nav aria-label="Setup steps" className="flex items-center gap-7 flex-wrap border-b border-[#E2E8F0]">
               {WIZARD_STEPS.map((step) => {
                 const isCurrent = activeWizardStep === step.id;
                 const isPast =
@@ -1512,15 +1518,15 @@ export const BeeAgentsTab: React.FC = () => {
           {activeWizardStep === 'basics' && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
-                {/* Agent Name */}
+                {/* Persona Name */}
                 <div>
                   <Label className="text-xs font-bold text-slate-900 block mb-1.5">
-                    Agent Name
+                    Persona Name
                   </Label>
                   <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Commercial Care - Fire Doors"
+                    value={personaName}
+                    onChange={(e) => setPersonaName(e.target.value)}
+                    placeholder="e.g. Ashley, Monique"
                     className="h-10 text-xs rounded-lg border-slate-200"
                   />
                 </div>
@@ -1531,7 +1537,21 @@ export const BeeAgentsTab: React.FC = () => {
                     Voice
                   </Label>
                   <div className="flex items-center gap-2">
-                    <Select value={voiceId} onValueChange={setVoiceId}>
+                    <Select
+                      value={voiceId}
+                      onValueChange={(nextId) => {
+                        const prevVoiceName = ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name;
+                        const nextVoice = ELEVENLABS_VAPI_VOICES.find((v) => v.id === nextId);
+                        setVoiceId(nextId);
+                        if (
+                          nextVoice &&
+                          (!personaName.trim() ||
+                            (prevVoiceName && personaName.trim().toLowerCase() === prevVoiceName.toLowerCase()))
+                        ) {
+                          setPersonaName(nextVoice.name);
+                        }
+                      }}
+                    >
                       <SelectTrigger className="h-10 text-xs rounded-lg border-slate-200 flex-1">
                         <SelectValue placeholder="Select voice" />
                       </SelectTrigger>
@@ -1652,7 +1672,7 @@ export const BeeAgentsTab: React.FC = () => {
                 {flowTab === 'steps' && (
                   <div className="flex flex-col gap-5">
                     <p className="m-0 text-[14px] text-[#475569] leading-relaxed">
-                      Bee moves through these steps in order. Write what Bee should say, then decide where each customer answer leads. Click a step to edit it.
+                      Click a step to customize what Bee says and how she handles each response.
                     </p>
 
                     {/* Step list with vertical rail */}
@@ -1692,6 +1712,11 @@ export const BeeAgentsTab: React.FC = () => {
                                 onMoveDown={() => moveStep(step.id, 'down')}
                                 canMoveUp={idx > 0}
                                 canMoveDown={idx < agentFlow.steps.length - 1}
+                                availablePlans={activeWarrantyPlans}
+                                onManagePlans={() => {
+                                  setIsEditorOpen(false);
+                                  setActiveTab('plans');
+                                }}
                               />
                             </div>
                           </div>
@@ -1712,6 +1737,13 @@ export const BeeAgentsTab: React.FC = () => {
                             <span className="text-[13px] text-[#475569]">
                               or start from a template:
                               {[
+                                {
+                                  name: 'Warranty offer',
+                                  title: 'Warranty offer',
+                                  goal: 'Explain that coverage is ending and offer the renewal plans.',
+                                  line: 'Your parts and labor coverage on the {{job.equipment}} ends on {{warranty.end_date}}. If you renew before then, you get {{offer.early_discount}} off. Can I walk you through the options?',
+                                  attachPlans: true,
+                                },
                                 {
                                   name: 'Renewal',
                                   title: 'Warranty offer',
@@ -1742,6 +1774,12 @@ export const BeeAgentsTab: React.FC = () => {
                                       goal: t.goal,
                                       line: t.line,
                                       mode: 'guide',
+                                      ...(t.attachPlans
+                                        ? {
+                                            attachPlans: true,
+                                            selectedPlanIds: activeWarrantyPlans.map((p) => p.id),
+                                          }
+                                        : {}),
                                       branches: [
                                         {
                                           id: `b_${Date.now()}`,
@@ -1797,22 +1835,11 @@ export const BeeAgentsTab: React.FC = () => {
                               className="text-[15px] font-bold text-[#0F172A] bg-transparent border-0 outline-none p-0 flex-1 min-w-[140px]"
                             />
                             <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-[12px] font-semibold text-[#475569] bg-[#F1F5F9] rounded-full px-2.5 py-1">
-                                Then:{' '}
-                                {obj.after.type === 'goto'
-                                  ? obj.after.stepId === '__return__'
-                                    ? 'Back to current step'
-                                    : `Go to: ${obj.after.stepId}`
-                                  : obj.after.type === 'callback'
-                                  ? 'Book a callback, end call'
-                                  : obj.after.type === 'transfer'
-                                  ? 'Transfer to office'
-                                  : obj.after.type === 'do_not_call'
-                                  ? 'Add to Do Not Call, end call'
-                                  : obj.after.type === 'end_call'
-                                  ? 'End call'
-                                  : (obj.after as any).type}
-                              </span>
+                              <BeeObjectionAfterSelect
+                                after={obj.after}
+                                allSteps={agentFlow.steps}
+                                onChange={(after) => updateObjection(obj.id, { ...obj, after })}
+                              />
                               <button
                                 type="button"
                                 onClick={() => deleteObjection(obj.id)}
@@ -1880,180 +1907,120 @@ export const BeeAgentsTab: React.FC = () => {
 
               {/* Right Panel: Live Preview */}
               <div className="flex-[1_1_400px] min-w-0 lg:min-w-[380px] lg:max-w-[460px] bg-[#F8FAFC] border-l border-[#E2E8F0] p-6 overflow-y-auto flex flex-col gap-4 self-stretch">
-                {/* Preview Mode Selector */}
-                <div role="tablist" aria-label="Preview mode" className="flex items-center gap-1 p-1 bg-[#E2E8F0] rounded-[10px] w-fit">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={previewMode === 'sounds'}
-                    onClick={() => setPreviewMode('sounds')}
-                    className={cn(
-                      'h-[34px] px-3 rounded-[7px] text-[13px] font-bold transition-all border-none',
-                      previewMode === 'sounds'
-                        ? 'bg-white text-[#0F172A] shadow-xs'
-                        : 'bg-transparent text-[#334155] hover:text-[#0F172A]'
-                    )}
-                  >
-                    How it sounds
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={previewMode === 'prompt'}
-                    onClick={() => setPreviewMode('prompt')}
-                    className={cn(
-                      'h-[34px] px-3 rounded-[7px] text-[13px] font-bold transition-all border-none',
-                      previewMode === 'prompt'
-                        ? 'bg-white text-[#0F172A] shadow-xs'
-                        : 'bg-transparent text-[#334155] hover:text-[#0F172A]'
-                    )}
-                  >
-                    Generated prompt
-                  </button>
+                {/* Preview Header */}
+                <h4 className="m-0 text-[14px] font-extrabold text-[#0F172A]">
+                  How it sounds
+                </h4>
+
+                {/* Searchable Preview Job Picker */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-bold text-[#475569] uppercase tracking-[0.06em]">
+                    Preview with customer
+                  </span>
+                  <PreviewJobPicker
+                    jobTypes={previewJobTypes}
+                    defaultRealJobs={defaultPreviewRealJobs}
+                    selectedJob={selectedFlowPreviewJob}
+                    onSelect={setSelectedFlowPreviewJob}
+                    isLoadingInitial={isLoadingPreviewJobs}
+                  />
                 </div>
 
-                {previewMode === 'sounds' ? (
-                  <>
-                    {/* Customer selector pills */}
-                    <div className="flex flex-col gap-1.5">
-                      <span className="text-[12px] font-bold text-[#475569] uppercase tracking-[0.06em]">
-                        Preview with customer
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {previewCustomers.map((cust, ci) => {
-                          const isSel = previewCustomerIdx === ci;
-                          return (
-                            <button
-                              key={ci}
-                              type="button"
-                              aria-pressed={isSel}
-                              onClick={() => setPreviewCustomerIdx(ci)}
-                              className={cn(
-                                'h-[34px] px-3 rounded-full text-[13px] font-semibold transition-all',
-                                isSel
-                                  ? 'border border-[#0F172A] bg-[#0F172A] text-white shadow-xs'
-                                  : 'border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-slate-50'
-                              )}
-                            >
-                              {cust.name} · {cust.jobNum}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Step Preview Bubbles */}
-                    <div className="flex flex-col gap-3.5">
-                      {agentFlow.steps.map((step, idx) => {
-                        const isStepExpanded = expandedStepId === step.id;
-                        return (
-                          <div key={step.id} className="flex flex-col gap-1">
-                            <span className="text-[11px] font-bold text-[#475569] uppercase tracking-[0.06em]">
-                              {idx + 1} · {step.title}
-                            </span>
-                            <div
-                              className={cn(
-                                'rounded-tl-[4px] rounded-tr-[14px] rounded-br-[14px] rounded-bl-[14px] p-2.5 px-3.5 text-[14px] leading-relaxed transition-all bg-white border',
-                                isStepExpanded
-                                  ? 'border-[#0F172A] shadow-xs'
-                                  : 'border-[#E2E8F0]'
-                              )}
-                            >
-                              {interpolateLine(step.line || '(No script entered)').map(
-                                (seg, si) =>
-                                  seg.isVar ? (
-                                    <span
-                                      key={si}
-                                      className="bg-[#FEF3C7] text-[#78350F] rounded-[4px] px-[3px] font-semibold mx-0.5"
-                                    >
-                                      {seg.text}
-                                    </span>
-                                  ) : (
-                                    <span key={si}>{seg.text}</span>
-                                  )
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* Flow Check Panel */}
-                    <div className="border border-[#E2E8F0] bg-white rounded-[12px] p-3.5 px-4 flex flex-col gap-2.5">
-                      <span className="text-[13px] font-extrabold text-[#0F172A]">Flow check</span>
-                      {flowIssues.length === 0 ? (
-                        <>
-                          <div className="flex gap-2.5 items-start text-[13px] leading-[1.45] text-[#0F172A]">
-                            <span className="shrink-0 w-5 h-5 rounded-full bg-[#DCFCE7] text-[#166534] text-[12px] font-extrabold inline-flex items-center justify-center">
-                              ✓
-                            </span>
-                            <span>
-                              All details used in the script exist in your job and customer data.
-                            </span>
-                          </div>
-                          <div className="flex gap-2.5 items-start text-[13px] leading-[1.45] text-[#0F172A]">
-                            <span className="shrink-0 w-5 h-5 rounded-full bg-[#DCFCE7] text-[#166534] text-[12px] font-extrabold inline-flex items-center justify-center">
-                              ✓
-                            </span>
-                            <span>
-                              Every answer leads to a step, an action or the end of the call.
-                            </span>
-                          </div>
-                        </>
-                      ) : (
-                        flowIssues.map((issue, ii) => (
-                          <div
-                            key={ii}
-                            className="flex gap-2.5 items-start text-[13px] leading-[1.45] text-[#0F172A]"
-                          >
-                            <span
-                              className={cn(
-                                'shrink-0 w-5 h-5 rounded-full text-[12px] font-extrabold inline-flex items-center justify-center',
-                                issue.level === 'error'
-                                  ? 'bg-[#FEE2E2] text-[#991B1B]'
-                                  : 'bg-[#FEF3C7] text-[#92400E]'
-                              )}
-                            >
-                              !
-                            </span>
-                            <span>
-                              <strong>{issue.where}:</strong> {issue.message}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  /* Generated Prompt View */
-                  <div className="flex flex-col gap-2">
-                    <p className="m-0 text-[13px] text-[#475569] leading-relaxed">
-                      This is generated from the steps on the left. Users never edit it directly, so the structure stays consistent for every agent.
-                    </p>
-                    <pre className="m-0 bg-[#0F172A] text-[#E2E8F0] rounded-[12px] p-4 text-[12px] font-mono leading-relaxed whitespace-pre-wrap max-h-[720px] overflow-y-auto">
-                      {(() => {
-                        try {
-                          return compilePrompt(agentFlow, [
-                            {
-                              name: '1-Year Warranty Extension',
-                              price: '$199/yr or $19/mo',
-                              term: '12 months',
-                              includes: 'parts and labor',
-                            },
-                            {
-                              name: '2-Year Complete Protection',
-                              price: '$349',
-                              term: '24 months',
-                              includes: 'parts, labor and one tune-up per year',
-                            },
-                          ]);
-                        } catch (err: any) {
-                          return `Cannot compile prompt yet:\n${err.message}`;
-                        }
-                      })()}
-                    </pre>
+                {/* Amber info banner when a sample job is selected */}
+                {selectedFlowPreviewJob?.isSample && (
+                  <div className="flex items-center gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] font-medium text-[#92400E]">
+                    <Info className="h-4 w-4 text-[#D97706] shrink-0" aria-hidden="true" />
+                    <span>
+                      No {selectedFlowPreviewJob.jobType} jobs yet. Showing sample data.
+                    </span>
                   </div>
                 )}
+
+                {/* Step Preview Bubbles */}
+                <div className="flex flex-col gap-3.5">
+                  {agentFlow.steps.map((step, idx) => {
+                    const isStepExpanded = expandedStepId === step.id;
+                    const isSamplePreview = Boolean(selectedFlowPreviewJob?.isSample);
+                    return (
+                      <div key={step.id} className="flex flex-col gap-1">
+                        <span className="text-[11px] font-bold text-[#475569] uppercase tracking-[0.06em]">
+                          {idx + 1} · {step.title}
+                        </span>
+                        <div
+                          className={cn(
+                            'rounded-tl-[4px] rounded-tr-[14px] rounded-br-[14px] rounded-bl-[14px] p-2.5 px-3.5 text-[14px] leading-relaxed transition-all bg-white border',
+                            isStepExpanded
+                              ? 'border-[#0F172A] shadow-xs'
+                              : 'border-[#E2E8F0]'
+                          )}
+                        >
+                          {interpolateLine(step.line || '(No script entered)').map(
+                            (seg, si) =>
+                              seg.isVar ? (
+                                <span
+                                  key={si}
+                                  className={cn(
+                                    'bg-[#FEF3C7] text-[#78350F] rounded-[4px] px-[3px] font-semibold mx-0.5',
+                                    isSamplePreview && 'border border-dashed border-[#D97706]'
+                                  )}
+                                >
+                                  {seg.text}
+                                </span>
+                              ) : (
+                                <span key={si}>{seg.text}</span>
+                              )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Flow Check Panel */}
+                <div className="border border-[#E2E8F0] bg-white rounded-[12px] p-3.5 px-4 flex flex-col gap-2.5">
+                  <span className="text-[13px] font-extrabold text-[#0F172A]">Flow check</span>
+                  {flowIssues.length === 0 ? (
+                    <>
+                      <div className="flex gap-2.5 items-start text-[13px] leading-[1.45] text-[#0F172A]">
+                        <span className="shrink-0 w-5 h-5 rounded-full bg-[#DCFCE7] text-[#166534] text-[12px] font-extrabold inline-flex items-center justify-center">
+                          ✓
+                        </span>
+                        <span>
+                          All details used in the script exist in your job and customer data.
+                        </span>
+                      </div>
+                      <div className="flex gap-2.5 items-start text-[13px] leading-[1.45] text-[#0F172A]">
+                        <span className="shrink-0 w-5 h-5 rounded-full bg-[#DCFCE7] text-[#166534] text-[12px] font-extrabold inline-flex items-center justify-center">
+                          ✓
+                        </span>
+                        <span>
+                          Every answer leads to a step, an action or the end of the call.
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    flowIssues.map((issue, ii) => (
+                      <div
+                        key={ii}
+                        className="flex gap-2.5 items-start text-[13px] leading-[1.45] text-[#0F172A]"
+                      >
+                        <span
+                          className={cn(
+                            'shrink-0 w-5 h-5 rounded-full text-[12px] font-extrabold inline-flex items-center justify-center',
+                            issue.level === 'error'
+                              ? 'bg-[#FEE2E2] text-[#991B1B]'
+                              : 'bg-[#FEF3C7] text-[#92400E]'
+                          )}
+                        >
+                          !
+                        </span>
+                        <span>
+                          <strong>{issue.where}:</strong> {issue.message}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -2106,15 +2073,25 @@ export const BeeAgentsTab: React.FC = () => {
                   <Label className="text-xs font-bold text-slate-900 block mb-1.5">
                     Sample job context
                   </Label>
-                  <BeeJobSearchSelect
-                    value={testJobId || ''}
+                  <PreviewJobPicker
+                    jobTypes={previewJobTypes}
+                    defaultRealJobs={defaultPreviewRealJobs}
+                    selectedJob={
+                      (selectedTestCallPreviewJob && selectedTestCallPreviewJob.id === testJobId
+                        ? selectedTestCallPreviewJob
+                        : defaultPreviewRealJobs.find((j) => j.id === testJobId)) || null
+                    }
                     onSelect={(job) => {
-                      setTestJobId(job ? job.id : '');
-                      setActivePreviewJob(job);
+                      if (job.isSample) return;
+                      setSelectedTestCallPreviewJob(job);
+                      setTestJobId(job.id);
+                      const matchedSample = sampleJobs.find((sj) => sj.id === job.id);
+                      if (matchedSample) {
+                        setActivePreviewJob(matchedSample);
+                      }
                     }}
-                    initialJobs={sampleJobs}
-                    triggerClassName="h-10 text-xs w-full rounded-lg border-slate-200"
-                    placeholder="Select sample job"
+                    isLoadingInitial={isLoadingPreviewJobs}
+                    includeSamples={false}
                   />
                 </div>
               </div>
@@ -2246,10 +2223,10 @@ export const BeeAgentsTab: React.FC = () => {
           </DialogHeader>
 
           <p className="text-xs text-slate-600 leading-relaxed">
-            This will permanently remove the agent persona from ServWave as well as delete the assistant from Vapi. Any queued calls assigned to this agent will be unassigned.
+            Any queued calls assigned to this agent will be assigned to default agent.
           </p>
 
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter className="gap-2">
             <Button
               type="button"
               variant="outline"
@@ -2261,10 +2238,11 @@ export const BeeAgentsTab: React.FC = () => {
             </Button>
             <Button
               type="button"
+              variant="solid"
+              tone="danger"
               size="sm"
               onClick={handleConfirmDelete}
               disabled={isDeletingAgent}
-              className="bg-rose-600 hover:bg-rose-700 text-white font-semibold"
             >
               {isDeletingAgent ? 'Deleting...' : 'Delete Agent'}
             </Button>
@@ -2471,6 +2449,50 @@ export const BeeAgentsTab: React.FC = () => {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Agent Limit Exceeded Modal */}
+      <Dialog open={isLimitModalOpen} onOpenChange={setIsLimitModalOpen}>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-slate-900">
+              <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />
+              <span>Agent limit reached</span>
+            </DialogTitle>
+            <DialogDescription className="text-slate-600 pt-1">
+              Your organization can create up to {maxBeeAgents} Bee agents in total. If you&apos;d like to add more agents, please contact support by booking a call with our team.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsLimitModalOpen(false)}
+            >
+              Close
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setIsLimitModalOpen(false);
+                setBookingTarget(BEE_BOOKING_TARGET);
+              }}
+              className="bg-[#0c192c] hover:bg-slate-800 text-white font-semibold"
+            >
+              Contact support
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Support Booking Modal (same modal as AI Center) */}
+      <BookingModal
+        target={bookingTarget}
+        onOpenChange={(open) => {
+          if (!open) setBookingTarget(null);
+        }}
+      />
 
       {/* Watermark badge as seen in bottom right of mockup */}
       <div className="fixed bottom-3 right-5 pointer-events-none z-10 select-none">

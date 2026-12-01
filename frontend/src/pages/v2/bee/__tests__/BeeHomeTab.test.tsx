@@ -5,13 +5,18 @@ import { BeeHomeTab } from '../tabs/BeeHomeTab';
 import { useBeeStore } from '@/stores/beeStore';
 
 vi.mock('@/stores/beeStore');
+vi.mock('@/lib/ai-center/agentStatus', () => ({
+  useAgentStatus: () => ({ status: 'not_active', canManage: true }),
+}));
+vi.mock('@/lib/api/beeUsage', () => ({
+  useBeeUsageQuery: () => ({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() }),
+}));
 
 describe('BeeHomeTab', () => {
   const mockStore = {
     metrics: null,
     isLoading: false,
     error: null,
-    toggleMasterStatus: vi.fn(),
     setActiveTab: vi.fn(),
     homeDateRange: '7d',
     setHomeDateRange: vi.fn(),

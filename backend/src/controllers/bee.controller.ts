@@ -1248,7 +1248,7 @@ export async function getBeeAgents(req: Request, res: Response) {
 export const createBeeAgentSchema = z.object({
   name: z.string().min(1),
   persona_name: z.string().default('Emma'),
-  voice_id: z.string().default('friendly_female_1'),
+  voice_id: z.string().default('bxiObU1YDrf7lrFAyV99'),
   trade_focus: z.string().default('General'),
   trigger_days_before: z.number().int().default(30),
   eligible_job_types: z.array(z.string()).optional().default([]),
@@ -1308,7 +1308,7 @@ export async function createBeeAgent(req: Request, res: Response) {
         organization_id: user.organization_id,
         name: body.name,
         persona_name: body.persona_name || 'Emma',
-        voice_id: body.voice_id || 'friendly_female_1',
+        voice_id: body.voice_id || 'bxiObU1YDrf7lrFAyV99',
         trade_focus: body.trade_focus || 'General',
         trigger_days_before: body.trigger_days_before || 30,
         eligible_job_types: packed.packedJson as any,
@@ -1670,6 +1670,30 @@ export async function getBeeSampleJobs(req: Request, res: Response) {
   } catch (err: any) {
     logger.error('[BeeController] Failed to search sample jobs:', err);
     res.status(500).json({ error: 'Failed to retrieve sample jobs' });
+  }
+}
+
+export async function getBeePreviewJobs(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const result = await BeeService.getPreviewJobsGrouped(user.organization_id);
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    logger.error('[BeeController] Failed to retrieve preview jobs:', err);
+    res.status(500).json({ error: 'Failed to retrieve preview jobs' });
+  }
+}
+
+export async function searchBeeJobs(req: Request, res: Response) {
+  const user = req.user!;
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
+  try {
+    const jobs = await BeeService.searchPreviewJobs(user.organization_id, q, limit);
+    res.json({ ok: true, jobs });
+  } catch (err: any) {
+    logger.error('[BeeController] Failed to search preview jobs:', err);
+    res.status(500).json({ error: 'Failed to search preview jobs' });
   }
 }
 

@@ -79,6 +79,8 @@ router.post('/queue/reschedule', requireBeeAdmin, ctrl.rescheduleBeeQueueItem);
 // 4. Agents
 router.get('/agents', ctrl.getBeeAgents);
 router.get('/sample-jobs', ctrl.getBeeSampleJobs);
+router.get('/preview-jobs', ctrl.getBeePreviewJobs);
+router.get('/jobs/search', ctrl.searchBeeJobs);
 router.post('/agents', requireBeeAdmin, validate(ctrl.createBeeAgentSchema), ctrl.createBeeAgent);
 router.put('/agents/:id', requireBeeAdmin, ctrl.updateBeeAgent);
 router.delete('/agents/:id', requireBeeAdmin, ctrl.deleteBeeAgent);

@@ -63,7 +63,7 @@ export const BeeFlowBranchRow: React.FC<BeeFlowBranchRowProps> = ({
         };
       case 'transfer':
         return {
-          label: 'Transfer to office',
+          label: 'Note for team follow-up, end call',
           style: 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534] hover:bg-emerald-100/70',
         };
       case 'do_not_call':
@@ -202,13 +202,6 @@ export const BeeFlowBranchRow: React.FC<BeeFlowBranchRowProps> = ({
                 className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
               >
                 Book a callback, end call
-              </button>
-              <button
-                type="button"
-                onClick={() => selectOutcome({ type: 'transfer' })}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-              >
-                Transfer to office
               </button>
               <button
                 type="button"
