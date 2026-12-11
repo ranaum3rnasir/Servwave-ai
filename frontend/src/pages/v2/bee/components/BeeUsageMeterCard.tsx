@@ -20,14 +20,16 @@ interface BeeUsageMeterCardProps {
   isError?: boolean;
   onRetry?: () => void;
   onOpenModal: () => void;
+  onScrollToPaygTracker?: () => void;
   className?: string;
 }
 
-const TONE_CLASSES: Record<'ok' | 'warn' | 'orange' | 'red', string> = {
+const TONE_CLASSES: Record<'ok' | 'warn' | 'orange' | 'red' | 'neutral', string> = {
   ok: 'bg-[#DCFCE7] text-[#14532D]',
   warn: 'bg-[#FEF3C7] text-[#78350F]',
   orange: 'bg-[#FFEDD5] text-[#7C2D12]',
   red: 'bg-[#FEE2E2] text-[#7F1D1D]',
+  neutral: 'bg-slate-100 text-slate-700',
 };
 
 export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
@@ -36,6 +38,7 @@ export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
   isError = false,
   onRetry,
   onOpenModal,
+  onScrollToPaygTracker,
   className,
 }) => {
   if (isLoading && !usage) {
@@ -97,12 +100,19 @@ export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
     ? 'Resume Bee: buy minutes or raise the cap'
     : 'Buy minutes or set a spend cap';
 
-  const paygValueText = usage.payg.enabled
-    ? `${formatCurrency(usage.payg.spentAmount, usage.currency)} / ${formatWholeCurrency(
-        usage.payg.capAmount,
-        usage.currency
-      )}`
-    : 'Off';
+  const paygValueText = `${formatCurrency(
+    usage.payg.spentAmount,
+    usage.currency
+  )} / ${formatWholeCurrency(usage.payg.capAmount, usage.currency)}`;
+
+  const handleScrollToTracker = () => {
+    if (onScrollToPaygTracker) {
+      onScrollToPaygTracker();
+      return;
+    }
+    const el = document.getElementById('bee-payg-tracker');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   return (
     <section
@@ -147,66 +157,55 @@ export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
           aria-label={`Bee usage: ${st.chipText}. ${st.centerBig} ${st.centerSmall}.`}
           className="w-full block"
         >
-          {/* Zones (background) */}
-          <path
-            data-testid="gauge-zone-plan"
-            d="M20 100 A80 80 0 0 1 180 100"
-            fill="none"
-            stroke={BEE_USAGE_COLORS.planBg}
-            strokeWidth="16"
-            strokeDasharray={gauge.zones.plan.dasharray}
-            strokeDashoffset={gauge.zones.plan.dashoffset}
-          />
-          <path
-            data-testid="gauge-zone-extra"
-            d="M20 100 A80 80 0 0 1 180 100"
-            fill="none"
-            stroke={BEE_USAGE_COLORS.extraBg}
-            strokeWidth="16"
-            strokeDasharray={gauge.zones.extra.dasharray}
-            strokeDashoffset={gauge.zones.extra.dashoffset}
-          />
-          <path
-            data-testid="gauge-zone-payg"
-            d="M20 100 A80 80 0 0 1 180 100"
-            fill="none"
-            stroke={BEE_USAGE_COLORS.paygBg}
-            strokeWidth="16"
-            strokeDasharray={gauge.zones.payg.dasharray}
-            strokeDashoffset={gauge.zones.payg.dashoffset}
-          />
-
-          {/* Used fills */}
-          <path
-            data-testid="gauge-fill-plan"
-            d="M20 100 A80 80 0 0 1 180 100"
-            fill="none"
-            stroke={BEE_USAGE_COLORS.plan}
-            strokeWidth="16"
-            strokeDasharray={gauge.fills.plan.dasharray}
-            strokeDashoffset={gauge.fills.plan.dashoffset}
-            className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
-          />
-          <path
-            data-testid="gauge-fill-extra"
-            d="M20 100 A80 80 0 0 1 180 100"
-            fill="none"
-            stroke={BEE_USAGE_COLORS.extra}
-            strokeWidth="16"
-            strokeDasharray={gauge.fills.extra.dasharray}
-            strokeDashoffset={gauge.fills.extra.dashoffset}
-            className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
-          />
-          <path
-            data-testid="gauge-fill-payg"
-            d="M20 100 A80 80 0 0 1 180 100"
-            fill="none"
-            stroke={BEE_USAGE_COLORS.payg}
-            strokeWidth="16"
-            strokeDasharray={gauge.fills.payg.dasharray}
-            strokeDashoffset={gauge.fills.payg.dashoffset}
-            className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
-          />
+          {/* Prepaid segments (left to right: plan used -> plan remaining -> extra used -> extra remaining) */}
+          {gauge.segments.planUsed.length > 0 && (
+            <path
+              data-testid="gauge-segment-plan-used"
+              d="M20 100 A80 80 0 0 1 180 100"
+              fill="none"
+              stroke={BEE_USAGE_COLORS.planUsed}
+              strokeWidth="16"
+              strokeDasharray={gauge.segments.planUsed.dasharray}
+              strokeDashoffset={gauge.segments.planUsed.dashoffset}
+              className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
+            />
+          )}
+          {gauge.segments.planRemaining.length > 0 && (
+            <path
+              data-testid="gauge-segment-plan-remaining"
+              d="M20 100 A80 80 0 0 1 180 100"
+              fill="none"
+              stroke={BEE_USAGE_COLORS.plan}
+              strokeWidth="16"
+              strokeDasharray={gauge.segments.planRemaining.dasharray}
+              strokeDashoffset={gauge.segments.planRemaining.dashoffset}
+              className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
+            />
+          )}
+          {gauge.segments.extraUsed.length > 0 && (
+            <path
+              data-testid="gauge-segment-extra-used"
+              d="M20 100 A80 80 0 0 1 180 100"
+              fill="none"
+              stroke={BEE_USAGE_COLORS.extraUsed}
+              strokeWidth="16"
+              strokeDasharray={gauge.segments.extraUsed.dasharray}
+              strokeDashoffset={gauge.segments.extraUsed.dashoffset}
+              className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
+            />
+          )}
+          {gauge.segments.extraRemaining.length > 0 && (
+            <path
+              data-testid="gauge-segment-extra-remaining"
+              d="M20 100 A80 80 0 0 1 180 100"
+              fill="none"
+              stroke={BEE_USAGE_COLORS.extra}
+              strokeWidth="16"
+              strokeDasharray={gauge.segments.extraRemaining.dasharray}
+              strokeDashoffset={gauge.segments.extraRemaining.dashoffset}
+              className="transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"
+            />
+          )}
 
           {/* Projected-use tick */}
           {gauge.showProjectedTick && (
@@ -222,22 +221,30 @@ export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
           )}
         </svg>
 
-        <div className="absolute inset-x-0 bottom-1 flex flex-col items-center text-center pointer-events-none">
+        <div className="absolute inset-x-0 bottom-0.5 flex flex-col items-center text-center pointer-events-none">
           <span data-testid="gauge-center-big" className="text-2xl font-bold leading-none text-text-primary">
             {st.centerBig}
           </span>
           <span
-            data-testid="gauge-center-small"
-            className="text-[11px] text-text-secondary max-w-[160px] mt-1 leading-tight"
+            data-testid="gauge-center-label"
+            className="text-[11px] font-medium text-text-secondary max-w-[160px] mt-1 leading-tight"
           >
-            {st.centerSmall}
+            {st.centerLabel}
           </span>
+          {st.projectedText && (
+            <span
+              data-testid="gauge-center-projected"
+              className="text-[11px] text-text-secondary max-w-[160px] leading-tight"
+            >
+              {st.projectedText}
+            </span>
+          )}
         </div>
       </div>
 
       {/* Breakdown rows */}
       <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5 text-xs">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2" data-testid="usage-row-plan">
           <span className="flex items-center gap-1.5 text-text-secondary">
             <span
               aria-hidden="true"
@@ -251,31 +258,37 @@ export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
           </strong>
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-text-secondary">
-            <span
-              aria-hidden="true"
-              className="inline-block size-2.5 rounded-[3px]"
-              style={{ backgroundColor: BEE_USAGE_COLORS.extra }}
-            />
-            Extra minutes
-          </span>
-          <strong className="font-semibold text-text-primary tabular-nums">
-            {formatMinutes(usage.extra.usedThisCycleMinutes)} / {formatMinutes(gauge.extraTotal)}
-          </strong>
-        </div>
+        {gauge.extraTotal > 0 && (
+          <div className="flex items-center justify-between gap-2" data-testid="usage-row-extra">
+            <span className="flex items-center gap-1.5 text-text-secondary">
+              <span
+                aria-hidden="true"
+                className="inline-block size-2.5 rounded-[3px]"
+                style={{ backgroundColor: BEE_USAGE_COLORS.extra }}
+              />
+              Extra minutes
+            </span>
+            <strong className="font-semibold text-text-primary tabular-nums">
+              {formatMinutes(usage.extra.usedThisCycleMinutes)} / {formatMinutes(gauge.extraTotal)}
+            </strong>
+          </div>
+        )}
 
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-text-secondary">
-            <span
-              aria-hidden="true"
-              className="inline-block size-2.5 rounded-[3px]"
-              style={{ backgroundColor: BEE_USAGE_COLORS.payg }}
-            />
-            Pay-as-you-go ({formatCurrency(usage.payg.ratePerMinute, usage.currency)}/min)
-          </span>
-          <strong className="font-semibold text-text-primary tabular-nums">{paygValueText}</strong>
-        </div>
+        {usage.payg.enabled && (
+          <div className="flex items-center justify-between gap-2" data-testid="usage-row-payg">
+            <span className="flex items-center gap-1.5 text-text-secondary flex-wrap">
+              <span>Pay-as-you-go</span>
+              <button
+                type="button"
+                onClick={handleScrollToTracker}
+                className="text-[11px] font-semibold text-[#0F3D3E] underline underline-offset-2 hover:text-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+              >
+                Pay-as-you-go tracker
+              </button>
+            </span>
+            <strong className="font-semibold text-text-primary tabular-nums">{paygValueText}</strong>
+          </div>
+        )}
       </div>
 
       {/* Action link/button */}

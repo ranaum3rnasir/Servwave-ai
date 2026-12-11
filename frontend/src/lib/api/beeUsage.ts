@@ -21,7 +21,9 @@ export const BEE_USAGE_HISTORY_KEY = ['bee', 'usage', 'history'] as const;
 const VALID_STATUSES = new Set<BeeUsageStatus>([
   'on_pace',
   'at_risk',
+  'using_extra',
   'billing_per_minute',
+  'too_early',
   'paused_no_minutes',
   'paused_cap_reached',
 ]);

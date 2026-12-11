@@ -177,7 +177,7 @@ export async function toggleBeeStatus(req: Request, res: Response) {
 export async function getBeeCallLogs(req: Request, res: Response) {
   const user = req.user!;
   const page = Math.max(1, parseInt(req.query.page as string) || 1);
-  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 25));
   const outcome = req.query.outcome as string | undefined;
   const agent = req.query.agent as string | undefined;
   const attempt = req.query.attempt as string | undefined;
@@ -206,92 +206,148 @@ export async function getBeeCallLogs(req: Request, res: Response) {
         where.called_at.lte = toD;
       }
     }
+    const andClauses: any[] = [];
     if (outcome && outcome !== 'all') {
-      if (outcome === 'answered' || outcome === 'ANSWERED') {
-        where.is_answered = true;
-      } else if (outcome === 'other' || outcome === 'OTHER') {
-        where.outcome = { contains: 'OTHER', mode: 'insensitive' };
-      } else if (outcome === 'no_answer' || outcome === 'NO_ANSWER') {
-        where.OR = [
-          { outcome: { in: ['NO_ANSWER', 'VOICEMAIL', 'NO_ANSWER,VOICEMAIL', 'no_answer', 'voicemail', 'No answer/Machine'] } },
-          { outcome: { contains: 'NO_ANSWER', mode: 'insensitive' } },
-          { outcome: { contains: 'VOICEMAIL', mode: 'insensitive' } },
-        ];
-      } else if (outcome === 'failed' || outcome === 'FAILED') {
-        where.outcome = { contains: 'FAILED', mode: 'insensitive' };
-      } else if (outcome === 'wrong_number' || outcome === 'WRONG_NUMBER') {
-        where.outcome = { contains: 'WRONG', mode: 'insensitive' };
-      } else if (outcome === 'needs_review' || outcome === 'NEEDS_REVIEW') {
-        where.outcome = { contains: 'NEEDS_REVIEW', mode: 'insensitive' };
-      } else if (outcome === 'lead') {
-        where.OR = [
-          { outcome: { in: ['LEAD_CREATED', 'warranty_lead', 'new_work_lead', 'both_leads'] } },
-          { outcome: { contains: 'INTERESTED_', mode: 'insensitive' } },
-        ];
-      } else if (outcome === 'wlead' || outcome === 'INTERESTED_WARRANTY') {
-        where.OR = [
-          { outcome: { in: ['LEAD_CREATED', 'warranty_lead', 'INTERESTED_WARRANTY'] } },
-          { outcome: { contains: 'INTERESTED_WARRANTY', mode: 'insensitive' } },
-          { outcome: { contains: 'both_leads', mode: 'insensitive' } },
-          { outcome: { contains: 'INTERESTED_BOTH', mode: 'insensitive' } },
-        ];
-      } else if (outcome === 'nlead' || outcome === 'INTERESTED_NEW_WORK' || outcome === 'INTERESTED_NEW_JOB') {
-        where.OR = [
-          { outcome: { in: ['LEAD_CREATED', 'new_work_lead', 'new_job_lead', 'INTERESTED_NEW_WORK', 'INTERESTED_NEW_JOB'] } },
-          { outcome: { contains: 'INTERESTED_NEW_WORK', mode: 'insensitive' } },
-          { outcome: { contains: 'INTERESTED_NEW_JOB', mode: 'insensitive' } },
-          { outcome: { contains: 'both_leads', mode: 'insensitive' } },
-          { outcome: { contains: 'INTERESTED_BOTH', mode: 'insensitive' } },
-        ];
-      } else if (outcome === 'INTERESTED_BOTH') {
-        where.OR = [
-          { outcome: { in: ['both_leads', 'INTERESTED_BOTH'] } },
-          { outcome: { contains: 'INTERESTED_BOTH', mode: 'insensitive' } },
-          { outcome: { contains: 'INTERESTED_WARRANTY', mode: 'insensitive' } },
-        ];
-      } else if (outcome === 'human') {
-        where.OR = [
-          { outcome: { in: ['HANDOFF_HUMAN', 'COMPLAINT', 'CALLBACK_REQUESTED', 'needs_human'] } },
-          { outcome: { contains: 'HANDOFF_HUMAN', mode: 'insensitive' } },
-          { outcome: { contains: 'COMPLAINT', mode: 'insensitive' } },
-          { outcome: { contains: 'CALLBACK_REQUESTED', mode: 'insensitive' } },
-          { needs_human_alert: true },
-        ];
-      } else if (outcome === 'none') {
-        where.OR = [
-          {
-            outcome: {
-              in: [
-                'NO_ANSWER',
-                'VOICEMAIL',
-                'NO_ANSWER,VOICEMAIL',
-                'NOT_INTERESTED',
-                'DNC_REQUESTED',
-                'WRONG_NUMBER',
-                'ALREADY_COVERED',
-                'no_answer',
-                'not_interested',
-                'opt_out_dnc',
-              ],
+      const outcomeTokens = outcome
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s && s !== 'all');
+      const outcomeOr: any[] = [];
+      for (const tok of outcomeTokens) {
+        if (tok === 'answered' || tok === 'ANSWERED') {
+          outcomeOr.push({ is_answered: true });
+        } else if (tok === 'other' || tok === 'OTHER') {
+          outcomeOr.push({ outcome: { contains: 'OTHER', mode: 'insensitive' } });
+        } else if (tok === 'no_answer' || tok === 'NO_ANSWER') {
+          outcomeOr.push(
+            { outcome: { in: ['NO_ANSWER', 'VOICEMAIL', 'NO_ANSWER,VOICEMAIL', 'no_answer', 'voicemail', 'No answer/Machine'] } },
+            { outcome: { contains: 'NO_ANSWER', mode: 'insensitive' } },
+            { outcome: { contains: 'VOICEMAIL', mode: 'insensitive' } }
+          );
+        } else if (tok === 'failed' || tok === 'FAILED') {
+          outcomeOr.push({ outcome: { contains: 'FAILED', mode: 'insensitive' } });
+        } else if (tok === 'wrong_number' || tok === 'WRONG_NUMBER') {
+          outcomeOr.push({ outcome: { contains: 'WRONG', mode: 'insensitive' } });
+        } else if (tok === 'needs_review' || tok === 'NEEDS_REVIEW') {
+          outcomeOr.push({ outcome: { contains: 'NEEDS_REVIEW', mode: 'insensitive' } });
+        } else if (tok === 'lead') {
+          outcomeOr.push(
+            { outcome: { in: ['LEAD_CREATED', 'warranty_lead', 'new_work_lead', 'both_leads'] } },
+            { outcome: { contains: 'INTERESTED_', mode: 'insensitive' } }
+          );
+        } else if (tok === 'wlead' || tok === 'INTERESTED_WARRANTY') {
+          outcomeOr.push(
+            { outcome: { in: ['LEAD_CREATED', 'warranty_lead', 'INTERESTED_WARRANTY'] } },
+            { outcome: { contains: 'INTERESTED_WARRANTY', mode: 'insensitive' } },
+            { outcome: { contains: 'both_leads', mode: 'insensitive' } },
+            { outcome: { contains: 'INTERESTED_BOTH', mode: 'insensitive' } }
+          );
+        } else if (tok === 'nlead' || tok === 'INTERESTED_NEW_WORK' || tok === 'INTERESTED_NEW_JOB') {
+          outcomeOr.push(
+            { outcome: { in: ['LEAD_CREATED', 'new_work_lead', 'new_job_lead', 'INTERESTED_NEW_WORK', 'INTERESTED_NEW_JOB'] } },
+            { outcome: { contains: 'INTERESTED_NEW_WORK', mode: 'insensitive' } },
+            { outcome: { contains: 'INTERESTED_NEW_JOB', mode: 'insensitive' } },
+            { outcome: { contains: 'both_leads', mode: 'insensitive' } },
+            { outcome: { contains: 'INTERESTED_BOTH', mode: 'insensitive' } }
+          );
+        } else if (tok === 'INTERESTED_BOTH') {
+          outcomeOr.push(
+            { outcome: { in: ['both_leads', 'INTERESTED_BOTH'] } },
+            { outcome: { contains: 'INTERESTED_BOTH', mode: 'insensitive' } },
+            { outcome: { contains: 'INTERESTED_WARRANTY', mode: 'insensitive' } }
+          );
+        } else if (tok === 'human') {
+          outcomeOr.push(
+            { outcome: { in: ['HANDOFF_HUMAN', 'COMPLAINT', 'CALLBACK_REQUESTED', 'needs_human'] } },
+            { outcome: { contains: 'HANDOFF_HUMAN', mode: 'insensitive' } },
+            { outcome: { contains: 'COMPLAINT', mode: 'insensitive' } },
+            { outcome: { contains: 'CALLBACK_REQUESTED', mode: 'insensitive' } },
+            { needs_human_alert: true }
+          );
+        } else if (tok === 'none') {
+          outcomeOr.push(
+            {
+              outcome: {
+                in: [
+                  'NO_ANSWER',
+                  'VOICEMAIL',
+                  'NO_ANSWER,VOICEMAIL',
+                  'NOT_INTERESTED',
+                  'DNC_REQUESTED',
+                  'WRONG_NUMBER',
+                  'ALREADY_COVERED',
+                  'no_answer',
+                  'not_interested',
+                  'opt_out_dnc',
+                ],
+              },
             },
-          },
-          { outcome: { contains: 'NO_ANSWER', mode: 'insensitive' } },
-          { outcome: { contains: 'NOT_INTERESTED', mode: 'insensitive' } },
-        ];
-      } else {
-        where.outcome = { contains: outcome, mode: 'insensitive' };
+            { outcome: { contains: 'NO_ANSWER', mode: 'insensitive' } },
+            { outcome: { contains: 'NOT_INTERESTED', mode: 'insensitive' } }
+          );
+        } else {
+          outcomeOr.push({ outcome: { contains: tok, mode: 'insensitive' } });
+        }
+      }
+      if (outcomeOr.length > 0) {
+        andClauses.push({ OR: outcomeOr });
+      }
+    }
+
+    if (agent && agent !== 'all') {
+      const agentTokens = agent
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s && s !== 'all');
+      if (agentTokens.length > 0) {
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const uuidTokens = agentTokens.filter((t) => uuidRegex.test(t));
+        const nameTokens = agentTokens.filter((t) => !uuidRegex.test(t) && t !== 'unassigned');
+        const hasUnassigned = agentTokens.includes('unassigned');
+
+        const agentOr: any[] = [];
+        if (uuidTokens.length > 0) {
+          agentOr.push({ agent_id: { in: uuidTokens } });
+        }
+        if (hasUnassigned) {
+          agentOr.push({ agent_id: null });
+        }
+        if (nameTokens.length > 0) {
+          const matchingAgents = await prisma.beeVoiceAgent.findMany({
+            where: {
+              organization_id: user.organization_id,
+              OR: nameTokens.map((t) => ({ name: { contains: t, mode: 'insensitive' as const } })),
+            },
+            select: { id: true },
+          });
+          if (matchingAgents.length > 0) {
+            agentOr.push({ agent_id: { in: matchingAgents.map((a) => a.id) } });
+          } else if (uuidTokens.length === 0 && !hasUnassigned) {
+            // Force empty result when agent name filter matches no org agents
+            agentOr.push({ id: '00000000-0000-0000-0000-000000000000' });
+          }
+        }
+        if (agentOr.length > 0) {
+          andClauses.push({ OR: agentOr });
+        }
       }
     }
 
     if (search && search.trim()) {
       const searchClean = search.trim();
       const searchDigits = searchClean.replace(/\D/g, '');
-      where.OR = [
-        { customer_name: { contains: searchClean, mode: 'insensitive' } },
-        { customer_phone: { contains: searchClean } },
-        ...(searchDigits.length >= 3 ? [{ customer_phone: { contains: searchDigits } }] : []),
-        { ai_summary: { contains: searchClean, mode: 'insensitive' } },
-      ];
+      andClauses.push({
+        OR: [
+          { customer_name: { contains: searchClean, mode: 'insensitive' } },
+          { customer_phone: { contains: searchClean } },
+          ...(searchDigits.length >= 3 ? [{ customer_phone: { contains: searchDigits } }] : []),
+          { ai_summary: { contains: searchClean, mode: 'insensitive' } },
+        ],
+      });
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
 
     const skip = (page - 1) * limit;
@@ -454,9 +510,15 @@ export async function getBeeCallLogs(req: Request, res: Response) {
         ? `#${jobId.slice(0, 8)}`
         : '—';
 
+      const dummyJobType =
+        (r.jev_metadata as any)?.dummyGraphTest && (r.jev_metadata as any)?.jobTypeRef
+          ? String((r.jev_metadata as any).jobTypeRef)
+          : null;
+
       const jobDesc = isTestCall
         ? 'Test Call'
-        : matchedJob?.job_type ||
+        : dummyJobType ||
+          matchedJob?.job_type ||
           matchedJob?.estimate?.job_type ||
           matchedJob?.lead?.job_type ||
           (matchedWarranty?.job_type && validJobTypes.has(matchedWarranty.job_type) ? matchedWarranty.job_type : undefined) ||

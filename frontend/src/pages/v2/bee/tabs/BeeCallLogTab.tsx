@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ColumnDef, VisibilityState } from '@tanstack/react-table';
 import { useBeeStore } from '@/stores/beeStore';
 import { BeeCallLogItem } from '@/lib/api/bee';
@@ -43,6 +43,10 @@ export const callLogFilterRegistry: FacetConfig[] = [
       { value: 'NEEDS_REVIEW', label: 'Needs review' },
       { value: 'INTERESTED_WARRANTY', label: 'Warranty plan' },
       { value: 'INTERESTED_NEW_WORK', label: 'New Job' },
+      { value: 'CALLBACK_REQUESTED', label: 'Callback later' },
+      { value: 'ALREADY_COVERED', label: 'Already has coverage' },
+      { value: 'NOT_INTERESTED', label: 'Not interested' },
+      { value: 'DNC_REQUESTED', label: 'Do not call' },
       { value: 'human', label: 'Needs a human / Complaint' },
       { value: 'none', label: 'Not interested / DNC' },
     ],
@@ -356,37 +360,205 @@ const DEFAULT_LOGS_VISIBLE_COLUMNS: Record<string, boolean> = {
   actions: true,
 };
 
+const OUTCOME_LABEL_TO_FILTER_VALUE: Record<string, string> = {
+  'Warranty plan': 'INTERESTED_WARRANTY',
+  'New Job': 'INTERESTED_NEW_WORK',
+  'Callback later': 'CALLBACK_REQUESTED',
+  'Needs a human': 'human',
+  'Has other coverage': 'ALREADY_COVERED',
+  'Not interested': 'NOT_INTERESTED',
+  'Wrong number': 'WRONG_NUMBER',
+  'Do not call': 'DNC_REQUESTED',
+  'No answer / Machine': 'NO_ANSWER',
+  Other: 'OTHER',
+};
+
+export function parseCallLogUrlFilters(searchParams: URLSearchParams): {
+  from?: string;
+  to?: string;
+  outcomes: string[];
+} {
+  const from = searchParams.get('from')?.trim() || undefined;
+  const to = searchParams.get('to')?.trim() || undefined;
+  const rawOutcomes = searchParams
+    .getAll('outcome')
+    .flatMap((v) => v.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const mapped = Array.from(
+    new Set(
+      rawOutcomes.map((raw) => OUTCOME_LABEL_TO_FILTER_VALUE[raw] ?? raw)
+    )
+  );
+
+  return { from, to, outcomes: mapped };
+}
+
 export const BeeCallLogTab: React.FC = () => {
   const {
     calls,
+    callsTotal,
     callsFilterOutcome,
+    callsFilterAgent,
     callsSearch,
+    agents,
+    jobTypeWarranties,
     loadCalls,
-    setCallsFilterOutcome,
+    loadAgents,
+    loadJobTypeWarranties,
+    setCallsFilters,
     setCallsSearch,
     openCallDetail,
   } = useBeeStore();
 
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsKey = searchParams.toString();
 
   const [callLogFilterState, setCallLogFilterState] = useState<FilterState>((): FilterState => {
-    if (callsFilterOutcome && callsFilterOutcome !== 'all') {
-      return { outcome: { kind: 'multi', values: [callsFilterOutcome] } };
+    const init: FilterState = {};
+    const urlFilters = parseCallLogUrlFilters(searchParams);
+
+    if (urlFilters.from || urlFilters.to) {
+      init.date = {
+        kind: 'dateRange',
+        from: urlFilters.from ?? urlFilters.to ?? '',
+        to: urlFilters.to ?? urlFilters.from ?? '',
+      };
     }
-    return {};
+
+    if (urlFilters.outcomes.length > 0) {
+      init.outcome = {
+        kind: 'multi',
+        values: urlFilters.outcomes,
+      };
+    } else if (callsFilterOutcome && callsFilterOutcome !== 'all') {
+      init.outcome = {
+        kind: 'multi',
+        values: callsFilterOutcome
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+    }
+    if (callsFilterAgent && callsFilterAgent !== 'all') {
+      init.agent = {
+        kind: 'multi',
+        values: callsFilterAgent
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+    }
+    return init;
   });
 
+  // Apply URL query parameters (?from=...&to=...&outcome=...) when they change
   React.useEffect(() => {
-    if (callsFilterOutcome && callsFilterOutcome !== 'all') {
-      setCallLogFilterState((prev) => ({
-        ...prev,
-        outcome: { kind: 'multi', values: [callsFilterOutcome] },
-      }));
-      setCurrentPage(1);
+    const params = new URLSearchParams(searchParamsKey);
+    const urlFilters = parseCallLogUrlFilters(params);
+    if (!urlFilters.from && !urlFilters.to && urlFilters.outcomes.length === 0) {
+      return;
     }
-  }, [callsFilterOutcome]);
+
+    setCallLogFilterState((prev) => {
+      const next = { ...prev };
+      if (urlFilters.from || urlFilters.to) {
+        next.date = {
+          kind: 'dateRange',
+          from: urlFilters.from ?? urlFilters.to ?? '',
+          to: urlFilters.to ?? urlFilters.from ?? '',
+        };
+      }
+      if (urlFilters.outcomes.length > 0) {
+        next.outcome = {
+          kind: 'multi',
+          values: urlFilters.outcomes,
+        };
+      }
+      return next;
+    });
+
+    if (urlFilters.outcomes.length > 0) {
+      const joined = urlFilters.outcomes.join(',');
+      if (joined !== callsFilterOutcome) {
+        setCallsFilters({ outcome: joined });
+      }
+    }
+    setCurrentPage(1);
+  }, [searchParamsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  React.useEffect(() => {
+    setCallLogFilterState((prev) => {
+      const next = { ...prev };
+      if (callsFilterOutcome && callsFilterOutcome !== 'all') {
+        next.outcome = {
+          kind: 'multi',
+          values: callsFilterOutcome
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+        };
+      } else {
+        delete next.outcome;
+      }
+      if (callsFilterAgent && callsFilterAgent !== 'all') {
+        next.agent = {
+          kind: 'multi',
+          values: callsFilterAgent
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+        };
+      } else {
+        delete next.agent;
+      }
+      return next;
+    });
+    setCurrentPage(1);
+  }, [callsFilterOutcome, callsFilterAgent]);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+
+  const handleFilterStateChange = useCallback(
+    (next: FilterState) => {
+      setCallLogFilterState(next);
+      setCurrentPage(1);
+      const nextOutcome = next.outcome;
+      const nextOutcomeValues =
+        nextOutcome && nextOutcome.kind === 'multi' && Array.isArray(nextOutcome.values)
+          ? nextOutcome.values.filter(Boolean)
+          : [];
+      const nextOutcomeStr = nextOutcomeValues.length > 0 ? nextOutcomeValues.join(',') : 'all';
+
+      const nextAgent = next.agent;
+      const nextAgentValues =
+        nextAgent && nextAgent.kind === 'multi' && Array.isArray(nextAgent.values)
+          ? nextAgent.values.filter(Boolean)
+          : [];
+      const nextAgentStr = nextAgentValues.length > 0 ? nextAgentValues.join(',') : 'all';
+
+      if (nextOutcomeStr !== callsFilterOutcome || nextAgentStr !== callsFilterAgent) {
+        setCallsFilters({ outcome: nextOutcomeStr, agent: nextAgentStr });
+      }
+
+      // Keep URL query params in sync when user edits or clears filters
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('from');
+      nextParams.delete('to');
+      nextParams.delete('outcome');
+      if (next.date && next.date.kind === 'dateRange') {
+        if (next.date.from) nextParams.set('from', next.date.from);
+        if (next.date.to) nextParams.set('to', next.date.to);
+      }
+      for (const v of nextOutcomeValues) {
+        nextParams.append('outcome', v);
+      }
+      setSearchParams(nextParams, { replace: true });
+    },
+    [callsFilterOutcome, callsFilterAgent, setCallsFilters, searchParams, setSearchParams]
+  );
 
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() => {
     try {
@@ -414,16 +586,29 @@ export const BeeCallLogTab: React.FC = () => {
 
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
+  const dateFilter = callLogFilterState.date;
+  const dateFrom = dateFilter && dateFilter.kind === 'dateRange' ? dateFilter.from : undefined;
+  const dateTo = dateFilter && dateFilter.kind === 'dateRange' ? dateFilter.to : undefined;
+
   React.useEffect(() => {
-    loadCalls(1);
+    if (jobTypeWarranties.length === 0) {
+      loadJobTypeWarranties();
+    }
+    if (agents.length === 0) {
+      loadAgents();
+    }
+  }, [jobTypeWarranties.length, loadJobTypeWarranties, agents.length, loadAgents]);
+
+  React.useEffect(() => {
+    loadCalls(currentPage, pageSize, { from: dateFrom, to: dateTo });
 
     const intervalId = setInterval(() => {
-      loadCalls(1);
+      loadCalls(currentPage, pageSize, { from: dateFrom, to: dateTo });
     }, 4000);
 
     const handleSync = () => {
       if (document.visibilityState === 'visible') {
-        loadCalls(1);
+        loadCalls(currentPage, pageSize, { from: dateFrom, to: dateTo });
       }
     };
 
@@ -435,38 +620,48 @@ export const BeeCallLogTab: React.FC = () => {
       window.removeEventListener('focus', handleSync);
       document.removeEventListener('visibilitychange', handleSync);
     };
-  }, [loadCalls]);
+  }, [loadCalls, currentPage, pageSize, dateFrom, dateTo]);
 
   const resolveCallLogOptions = useCallback((sourceId: string): FacetOption[] => {
     if (sourceId === 'agents') {
-      const agentNames = Array.from(
-        new Set(
-          calls
-            .map((c) => c.agent_name || c.ag)
-            .filter(Boolean) as string[]
-        )
-      );
-      if (agentNames.length === 0) {
+      const opts: FacetOption[] = [];
+      const seenValues = new Set<string>();
+      for (const a of agents) {
+        if (a?.id && !seenValues.has(a.id)) {
+          seenValues.add(a.id);
+          opts.push({ value: a.id, label: a.name || 'Unnamed Agent' });
+        }
+      }
+      for (const c of calls) {
+        const val = (c as any).agent_id || c.agent_name || c.ag;
+        const label = c.agent_name || c.ag || 'Bee Outbound Agent';
+        if (val && !seenValues.has(val)) {
+          seenValues.add(val);
+          opts.push({ value: val, label });
+        }
+      }
+      if (opts.length === 0) {
         return [
           { value: 'doors', label: 'Warranty - Doors' },
           { value: 'security', label: 'Warranty - Security' },
         ];
       }
-      return agentNames.map((name) => ({ value: name, label: name }));
+      return opts;
     }
     if (sourceId === 'jobTypes') {
       const types = Array.from(
-        new Set(
-          calls
+        new Set([
+          ...jobTypeWarranties.map((w) => w.job_type).filter(Boolean),
+          ...(calls
             .map((c) => c.job_type || c.jt || (c.job_title ? c.job_title.split('·').pop()?.trim() : ''))
-            .filter(Boolean) as string[]
-        )
+            .filter(Boolean) as string[]),
+        ])
       );
       if (types.length === 0) return [{ value: 'General Service', label: 'General Service' }];
       return types.map((t) => ({ value: t, label: formatSnakeCase(t) }));
     }
     return [];
-  }, [calls]);
+  }, [calls, agents, jobTypeWarranties]);
 
   const hasActiveCallLogFilters = useMemo(
     () => Object.values(callLogFilterState).some((v) => facetSelectionCount(v) > 0),
@@ -545,7 +740,9 @@ export const BeeCallLogTab: React.FC = () => {
       const agentVal = callLogFilterState.agent;
       if (agentVal && agentVal.kind === 'multi' && agentVal.values.length > 0) {
         const ag = (c.ag || c.agent_name || '').toLowerCase();
+        const agId = String((c as any).agent_id || '');
         const matches = agentVal.values.some((v) => {
+          if (agId && v === agId) return true;
           if (v === 'doors') return ag.includes('door');
           if (v === 'security') return ag.includes('security');
           return ag.includes(v.toLowerCase());
@@ -579,7 +776,16 @@ export const BeeCallLogTab: React.FC = () => {
     });
   }, [calls, callsSearch, callLogFilterState]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredCalls.length / pageSize));
+  const hasClientOnlyFilters = useMemo(() => {
+    const keys: Array<keyof FilterState> = ['attempt', 'sentiment', 'job_type'];
+    return keys.some((k) => {
+      const v = callLogFilterState[k];
+      return v && v.kind === 'multi' && Array.isArray(v.values) && v.values.length > 0;
+    });
+  }, [callLogFilterState]);
+
+  const effectiveRowCount = hasClientOnlyFilters ? filteredCalls.length : callsTotal;
+  const totalPages = Math.max(1, Math.ceil(effectiveRowCount / pageSize));
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
 
   const exportCsv = () => {
@@ -759,11 +965,14 @@ export const BeeCallLogTab: React.FC = () => {
       size: 140,
       minSize: 110,
       meta: { label: 'Agent' },
-      cell: ({ row }) => (
-        <span className="whitespace-nowrap text-text-secondary">
-          {row.original.ag || row.original.agent_name || 'Warranty - Doors'}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const agentName = row.original.ag || row.original.agent_name || 'Warranty - Doors';
+        return (
+          <span className="block truncate text-text-secondary" title={agentName}>
+            {agentName}
+          </span>
+        );
+      },
     },
     {
       id: 'attempt',
@@ -856,7 +1065,7 @@ export const BeeCallLogTab: React.FC = () => {
             setPageSize(newSize);
             setCurrentPage(1);
           }}
-          rowCount={filteredCalls.length}
+          rowCount={effectiveRowCount}
           enableColumnResizing
           columnVisibility={columnVisibility}
           onColumnVisibilityChange={handleColumnVisibilityChange}
@@ -906,10 +1115,7 @@ export const BeeCallLogTab: React.FC = () => {
                   <FilterPopover
                     registry={callLogFilterRegistry}
                     value={callLogFilterState}
-                    onChange={(next) => {
-                      setCallLogFilterState(next);
-                      setCurrentPage(1);
-                    }}
+                    onChange={handleFilterStateChange}
                     resolveOptions={resolveCallLogOptions}
                     resolveMax={() => 0}
                     statusDomain="lead"
@@ -943,13 +1149,10 @@ export const BeeCallLogTab: React.FC = () => {
                   <AppliedFilterBar
                     registry={callLogFilterRegistry}
                     value={callLogFilterState}
-                    onChange={(next) => {
-                      setCallLogFilterState(next);
-                      setCurrentPage(1);
-                    }}
+                    onChange={handleFilterStateChange}
                     resolveOptions={resolveCallLogOptions}
-                    resultCount={filteredCalls.length}
-                    totalCount={calls.length}
+                    resultCount={effectiveRowCount}
+                    totalCount={callsTotal}
                   />
                 </div>
               )}

@@ -1,7 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Area,
-  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -13,12 +11,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { ArrowRight, X } from 'lucide-react';
 import { Heading } from '@/ui-kit/components/ui/heading';
 import { beeApi, type BeeCallLogItem, type BeeMetricsResponse, type BeeOwnerAnalytics } from '@/lib/api/bee';
 import { cn } from '@/lib/utils';
-import { BeeDateRangeChip, formatBeeDateRangeLabel } from './BeeDateRangeChip';
+import { BeeDateRangeChip } from './BeeDateRangeChip';
 
-type GraphKey = 'valueVsCost' | 'outcomes' | 'bestTime' | 'declines' | 'jobTypes';
+const DECLINE_REASON_TO_OUTCOME: Record<string, string> = {
+  'Already has coverage': 'ALREADY_COVERED',
+  'Not interested': 'NOT_INTERESTED',
+  'Callback later': 'CALLBACK_REQUESTED',
+  'Do not call': 'DNC_REQUESTED',
+  'Wrong number': 'WRONG_NUMBER',
+};
+
+type GraphKey = 'outcomes' | 'bestTime' | 'declines' | 'jobTypes';
 
 interface GraphOverride {
   range: string;
@@ -35,6 +42,7 @@ interface BeeOwnerGraphsProps {
   dateRange?: string;
   onDateRangeChange?: (nextRange: string) => void;
   onFilterCallLogs?: (outcome: string) => void;
+  callsPerDaySlot?: React.ReactNode;
 }
 
 const BUCKET_META = [
@@ -90,17 +98,6 @@ function buildFallbackAnalytics(
   if (!metrics && calls.length === 0) return undefined;
 
   const callsPerDay = metrics?.callsPerDay ?? [];
-  const valueVsCostByDay = callsPerDay.map((d) => {
-    const o = d.outcomes || {};
-    const warrantyCount = o['Warranty plan'] ?? o['Warranty lead'] ?? 0;
-    const newJobCount = o['New Job'] ?? o['New-work lead'] ?? o['New Job lead'] ?? 0;
-    return {
-      date: d.date,
-      dayLabel: d.dayLabel,
-      pipelineValue: warrantyCount * 250 + newJobCount * 1500,
-      callCost: 0,
-    };
-  });
 
   const outcomeBuckets = { opportunities: 0, needsFollowUp: 0, noConnect: 0, closed: 0 };
   const declineCounts = {
@@ -206,7 +203,6 @@ function buildFallbackAnalytics(
   ];
 
   return {
-    valueVsCostByDay,
     outcomeBuckets,
     reachHeatmap,
     declineReasons,
@@ -222,6 +218,7 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
   isLoading = false,
   dateRange = '7d',
   onFilterCallLogs,
+  callsPerDaySlot,
 }) => {
   const baseAnalytics = useMemo(
     () => directAnalytics ?? buildFallbackAnalytics(metrics, calls),
@@ -266,17 +263,7 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
     reached: number;
     reachRate: number;
   } | null>(null);
-
-  const valueVsCost = getGraphAnalytics('valueVsCost')?.valueVsCostByDay ?? [];
-  const totalPipeline = useMemo(
-    () => valueVsCost.reduce((sum, d) => sum + d.pipelineValue, 0),
-    [valueVsCost]
-  );
-  const totalCost = useMemo(
-    () => valueVsCost.reduce((sum, d) => sum + d.callCost, 0),
-    [valueVsCost]
-  );
-  const roiMultiple = totalCost > 0 ? totalPipeline / totalCost : 0;
+  const [pinnedDeclineReason, setPinnedDeclineReason] = useState<string | null>(null);
 
   const outcomeBuckets = getGraphAnalytics('outcomes')?.outcomeBuckets;
   const donutData = useMemo(() => {
@@ -317,112 +304,16 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Owner Row A: Value Generated vs Call Cost + Call Outcomes at a Glance */}
+      {/* Owner Row A: Calls Per Day + Call Outcomes at a Glance */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* 1. Value Generated vs. Call Cost */}
+        {callsPerDaySlot}
+
+        {/* Call Outcomes at a Glance */}
         <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">
-                Value generated vs. call cost
-              </Heading>
-              <span className="text-xs text-text-secondary">
-                Estimated opportunity pipeline vs. calling spend ({formatBeeDateRangeLabel(getGraphRange('valueVsCost'))})
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="inline-flex items-center rounded-full bg-[#DCFCE7] text-[#14532D] px-2.5 py-0.5 text-xs font-bold whitespace-nowrap">
-                {totalCost > 0 ? `${roiMultiple.toFixed(1)}x ROI` : `$${totalPipeline.toLocaleString()} pipeline`}
-              </span>
-              <BeeDateRangeChip
-                value={getGraphRange('valueVsCost')}
-                onChange={(r) => handleGraphRangeChange('valueVsCost', r)}
-              />
-            </div>
-          </div>
-
-          <div className="h-[220px] w-full">
-            {valueVsCost.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={valueVsCost} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="beePipelineGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0F766E" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#0F766E" stopOpacity={0.02} />
-                    </linearGradient>
-                    <linearGradient id="beeCostGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#EA580C" stopOpacity={0.22} />
-                      <stop offset="95%" stopColor="#EA580C" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="dayLabel" minTickGap={24} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v) => `$${v}`}
-                    width={48}
-                  />
-                  <Tooltip
-                    formatter={(val: number, name: string) => [
-                      `$${Number(val).toLocaleString()}`,
-                      name === 'pipelineValue' ? 'Pipeline value' : 'Call cost',
-                    ]}
-                    contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="pipelineValue"
-                    stroke="#0F766E"
-                    strokeWidth={2.5}
-                    fill="url(#beePipelineGrad)"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="callCost"
-                    stroke="#EA580C"
-                    strokeWidth={2}
-                    fill="url(#beeCostGrad)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-text-secondary">
-                {isLoading ? 'Loading ROI trend...' : 'No call activity in this period.'}
-              </div>
-            )}
-          </div>
-
-          <div className="pt-3 mt-2 border-t border-border flex items-center justify-between text-xs text-text-secondary flex-wrap gap-2">
-            <div className="flex items-center gap-4">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-2.5 rounded-sm bg-[#0F766E]" />
-                Pipeline: <strong className="text-text-primary">${totalPipeline.toLocaleString()}</strong>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-2.5 rounded-sm bg-[#EA580C]" />
-                Cost: <strong className="text-text-primary">${totalCost.toFixed(2)}</strong>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* 2. Call Outcomes at a Glance */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">
-                Call outcomes at a glance
-              </Heading>
-              <span className="text-xs text-text-secondary">
-                Click any bucket to inspect those calls
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <Heading level={3} scale="sm" className="font-bold text-text-primary">
+              Call outcomes at a glance
+            </Heading>
             <BeeDateRangeChip
               value={getGraphRange('outcomes')}
               onChange={(r) => handleGraphRangeChange('outcomes', r)}
@@ -517,15 +408,10 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* 3. Best Time to Call Heatmap */}
         <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">
-                Best time to call
-              </Heading>
-              <span className="text-xs text-text-secondary">
-                Answer rate % by day &amp; hour
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <Heading level={3} scale="sm" className="font-bold text-text-primary">
+              Best time to call
+            </Heading>
             <div className="flex items-center gap-2 shrink-0">
               {bestWindow && (
                 <span className="inline-flex items-center rounded-full bg-[#DDEFEE] text-[#0F3D3E] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap">
@@ -604,15 +490,10 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
 
         {/* 4. Why Reached Customers Didn't Convert */}
         <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">
-                Why customers didn&apos;t convert
-              </Heading>
-              <span className="text-xs text-text-secondary">
-                Top objections &amp; non-converting outcomes
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <Heading level={3} scale="sm" className="font-bold text-text-primary">
+              Why customers didn&apos;t convert
+            </Heading>
             <BeeDateRangeChip
               value={getGraphRange('declines')}
               onChange={(r) => handleGraphRangeChange('declines', r)}
@@ -648,7 +529,31 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="count" fill="#475569" radius={[0, 6, 6, 0]} barSize={18} />
+                  <Bar
+                    dataKey="count"
+                    radius={[0, 6, 6, 0]}
+                    barSize={18}
+                    className="cursor-pointer"
+                    onClick={(data: any) => {
+                      const reason = data?.reason ?? data?.payload?.reason;
+                      if (reason) {
+                        setPinnedDeclineReason((prev) => (prev === reason ? null : reason));
+                      }
+                    }}
+                  >
+                    {declineReasons.map((entry) => {
+                      const isPinned = pinnedDeclineReason === entry.reason;
+                      const isDimmed = pinnedDeclineReason !== null && !isPinned;
+                      return (
+                        <Cell
+                          key={entry.reason}
+                          fill={isPinned ? '#0F3D3E' : '#475569'}
+                          fillOpacity={isDimmed ? 0.45 : 1}
+                          className="cursor-pointer"
+                        />
+                      );
+                    })}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             ) : (
@@ -657,6 +562,44 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
               </div>
             )}
           </div>
+
+          {(() => {
+            const pinnedDecline = declineReasons.find((d) => d.reason === pinnedDeclineReason);
+            if (!pinnedDecline) return null;
+            return (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-surface-light px-3 py-2 text-xs text-text-primary shadow-sm self-center">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <span className="size-2.5 rounded-full bg-[#0F3D3E] shrink-0" />
+                  {pinnedDecline.reason} ({pinnedDecline.pct}%)
+                </span>
+
+                {onFilterCallLogs && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFilterCallLogs(
+                        DECLINE_REASON_TO_OUTCOME[pinnedDecline.reason] || pinnedDecline.reason
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-full bg-[#0F3D3E] text-white px-2.5 py-1 text-[11px] font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <span>View {pinnedDecline.count} calls</span>
+                    <ArrowRight className="size-3" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setPinnedDeclineReason(null)}
+                  className="ml-0.5 rounded-full p-0.5 text-text-secondary hover:text-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Unpin decline reason"
+                  title="Unpin"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -664,15 +607,10 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* 5. Performance by Job Type */}
         <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">
-                Performance by job type
-              </Heading>
-              <span className="text-xs text-text-secondary">
-                Reach rate % vs. opportunity rate %
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <Heading level={3} scale="sm" className="font-bold text-text-primary">
+              Performance by job type
+            </Heading>
             <BeeDateRangeChip
               value={getGraphRange('jobTypes')}
               onChange={(r) => handleGraphRangeChange('jobTypes', r)}
@@ -728,15 +666,10 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
 
         {/* 6. Upcoming Expiring Warranties (30 / 60 / 90 days) */}
         <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">
-                Upcoming expiring warranties
-              </Heading>
-              <span className="text-xs text-text-secondary">
-                Customers entering Bee&apos;s calling window
-              </span>
-            </div>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <Heading level={3} scale="sm" className="font-bold text-text-primary">
+              Upcoming expiring warranties
+            </Heading>
             <span className="text-xs text-text-secondary">next 90 days</span>
           </div>
 

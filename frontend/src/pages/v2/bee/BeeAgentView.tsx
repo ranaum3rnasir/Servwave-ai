@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useBeeStore } from '@/stores/beeStore';
 import { BeeHomeTab } from './tabs/BeeHomeTab';
 import { BeeCallLogTab } from './tabs/BeeCallLogTab';
@@ -42,6 +42,7 @@ import { cn } from '@/lib/utils';
 
 export const BeeAgentView: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     activeTab,
     setActiveTab,
@@ -51,6 +52,18 @@ export const BeeAgentView: React.FC = () => {
     setupDone,
     error,
   } = useBeeStore();
+
+  // Activate the Call Log tab automatically when URL specifies tab=calls or call-log filters
+  React.useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    const hasFilterParams =
+      searchParams.has('from') ||
+      searchParams.has('to') ||
+      searchParams.getAll('outcome').length > 0;
+    if ((tabParam === 'calls' || hasFilterParams) && activeTab !== 'calls') {
+      setActiveTab('calls');
+    }
+  }, [searchParams, activeTab, setActiveTab]);
 
   const agentStatus = useAgentStatus('bee');
   const deactivateControl = useAgentDeactivateControl('bee');
@@ -223,7 +236,17 @@ export const BeeAgentView: React.FC = () => {
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                onClick={() => setActiveTab(tab.value as any)}
+                onClick={() => {
+                  if (tab.value !== 'calls' && (searchParams.has('tab') || searchParams.has('from') || searchParams.has('to') || searchParams.has('outcome'))) {
+                    const next = new URLSearchParams(searchParams);
+                    next.delete('tab');
+                    next.delete('from');
+                    next.delete('to');
+                    next.delete('outcome');
+                    setSearchParams(next, { replace: true });
+                  }
+                  setActiveTab(tab.value as any);
+                }}
                 className={cn(
                   '-mb-px flex items-center gap-2 pb-2.5 pt-1.5 px-1 text-sm font-semibold transition-colors border-b-2 cursor-pointer select-none',
                   isActive
@@ -289,7 +312,10 @@ export const BeeAgentView: React.FC = () => {
       {/* Tab Panels */}
       <div className="pt-2">
         {activeTab === 'home' && (
-          <BeeHomeTab onOpenUsageModal={() => setIsUsageModalOpen(true)} />
+          <BeeHomeTab
+            onOpenUsageModal={() => setIsUsageModalOpen(true)}
+            onNavigate={(href) => navigate(href)}
+          />
         )}
         {activeTab === 'calls' && <BeeCallLogTab />}
         {activeTab === 'queue' && <BeeQueueTab />}

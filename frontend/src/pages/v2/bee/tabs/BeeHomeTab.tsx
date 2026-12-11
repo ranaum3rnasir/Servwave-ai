@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useBeeStore } from '@/stores/beeStore';
 import { useAgentStatus } from '@/lib/ai-center/agentStatus';
 import { formatSnakeCase } from '@/lib/utils';
@@ -14,15 +14,18 @@ import {
   Hand,
   Clock,
   Sparkles,
-  ChevronRight,
   ShieldAlert,
   ShieldCheck,
   Hammer,
+  ArrowUpRight,
+  TrendingUp,
+  TrendingDown,
+  ClipboardList,
+  CheckCircle2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Heading } from '@/ui-kit/components/ui/heading';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/ui-kit/components/ui/table';
 import { OutcomeBadge as MultiOutcomeBadge } from './BeeCallLogTab';
 import {
   Select,
@@ -35,32 +38,84 @@ import { token } from '@/design-system';
 import { useBeeUsageQuery } from '@/lib/api/beeUsage';
 import { beeApi, type BeeMetricsResponse } from '@/lib/api/bee';
 import { BeeUsageMeterCard } from '../components/BeeUsageMeterCard';
+import { BeePaygTrackerCard } from '../components/BeePaygTrackerCard';
 import { BeeOwnerGraphs } from '../components/BeeOwnerGraphs';
+import { BeeJobTypeResponsivenessCard } from '../components/BeeJobTypeResponsivenessCard';
+import { BeeOpportunitiesByAgentCard } from '../components/BeeOpportunitiesByAgentCard';
 import { BeeDateRangeChip, formatBeeDateRangeLabel } from '../components/BeeDateRangeChip';
+import {
+  CallsPerDayChart,
+  CallLogFilter,
+  DayRow,
+  Outcome,
+} from '../components/CallsPerDayChart';
 
-// Distinct color mapping for each canonical outcome tag
-const OUTCOME_COLORS: Record<string, string> = {
-  'Warranty plan': '#0F766E',
-  'New Job': '#2563EB',
-  'Callback later': '#D97706',
-  'Needs a human': '#DC2626',
-  'Has other coverage': '#7C3AED',
-  'Not interested': '#64748B',
-  'No answer / Machine': '#CBD5E1',
-  'Wrong number': '#EA580C',
-  'Do not call': '#0F172A',
-  'Other': '#94A3B8',
-};
+function toLocalYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
-const getOutcomeColor = (key: string): string => {
-  return OUTCOME_COLORS[key] || token('--success');
-};
+function buildCallsPerDayRows(
+  raw: Array<{ date: string; dayLabel?: string; outcomes?: Record<string, number> }>,
+  rangeEndIso?: string
+): DayRow[] {
+  if (!raw || raw.length === 0) return [];
+  const endDate = rangeEndIso ? new Date(rangeEndIso) : new Date();
+  const safeEnd = Number.isNaN(endDate.getTime()) ? new Date() : endDate;
+
+  const byYmd = new Map<string, DayRow>();
+  raw.forEach((item, idx) => {
+    let ymd = item.date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+      const d = new Date(safeEnd);
+      d.setDate(d.getDate() - (raw.length - 1 - idx));
+      ymd = toLocalYmd(d);
+    }
+    const row: DayRow = { date: ymd };
+    for (const [k, v] of Object.entries(item.outcomes || {})) {
+      row[k as Outcome] = Number(v) || 0;
+    }
+    byYmd.set(ymd, row);
+  });
+
+  const sortedKeys = Array.from(byYmd.keys()).sort();
+  const firstKey = sortedKeys[0];
+  const lastKey = sortedKeys[sortedKeys.length - 1];
+  if (!firstKey || !lastKey) return [];
+  const [sy = 1970, sm = 1, sd = 1] = firstKey.split('-').map(Number);
+  const [ey = 1970, em = 1, ed = 1] = lastKey.split('-').map(Number);
+  const cursor = new Date(sy, sm - 1, sd);
+  const last = new Date(ey, em - 1, ed);
+  const filled: DayRow[] = [];
+  while (cursor <= last) {
+    const key = toLocalYmd(cursor);
+    filled.push(byYmd.get(key) ?? { date: key });
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return filled;
+}
+
+function buildBeeCallLogsHref(filter: CallLogFilter): string {
+  const params = new URLSearchParams();
+  params.set('tab', 'calls');
+  params.set('from', filter.from);
+  params.set('to', filter.to);
+  if (filter.outcomes && filter.outcomes.length > 0) {
+    for (const o of filter.outcomes) {
+      params.append('outcome', o);
+    }
+  }
+  return `/bee?${params.toString()}`;
+}
 
 export interface BeeHomeTabProps {
   onOpenUsageModal?: () => void;
+  onNavigate?: (href: string) => void;
 }
 
-export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
+export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavigate }) => {
   const {
     data: beeUsage,
     isLoading: isUsageLoading,
@@ -82,6 +137,7 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
     loadCalls,
     openCallDetail,
     setCallsFilterOutcome,
+    setCallsFilters,
   } = useBeeStore();
 
   const totalSteps = 7;
@@ -94,7 +150,6 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
   const agentStatus = useAgentStatus('bee');
   const isLive = agentStatus.status === 'active';
 
-  const [hoveredDay, setHoveredDay] = useState<any | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [callsPerDayRange, setCallsPerDayRange] = useState<string | null>(null);
   const [callsPerDayMetrics, setCallsPerDayMetrics] = useState<BeeMetricsResponse | null>(null);
@@ -123,23 +178,13 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
   }, [loadCalls]);
 
   const funnel = metrics?.funnel ?? null;
-  const callsPerDay =
-    (callsPerDayRange ? callsPerDayMetrics?.callsPerDay : undefined) ?? metrics?.callsPerDay ?? [];
+  const activeCallsPerDayMetrics = callsPerDayRange ? callsPerDayMetrics : metrics;
+  const callsPerDay = activeCallsPerDayMetrics?.callsPerDay ?? [];
+  const callsPerDayRows = useMemo(
+    () => buildCallsPerDayRows(callsPerDay, activeCallsPerDayMetrics?.callWindow?.end),
+    [callsPerDay, activeCallsPerDayMetrics?.callWindow?.end]
+  );
   const needsHumanList = metrics?.needsHuman ?? [];
-  const upcomingList = metrics?.upcomingExpirations ?? [];
-
-  // SVG dimensions for Stacked Bar Chart
-  const svgWidth = 820;
-  const svgHeight = 180;
-  const padLeft = 28;
-  const padBottom = 24;
-  const maxDayTotal = Math.max(10, ...callsPerDay.map((d) => d.total || 0));
-  const chartMax = Math.ceil(maxDayTotal / 10) * 10;
-  const step = callsPerDay.length > 0 ? (svgWidth - padLeft - 10) / callsPerDay.length : 1;
-  const barWidth =
-    callsPerDay.length > 0 ? Math.max(4, Math.min(36, Math.floor(step * 0.68))) : 32;
-  const yTicks = [0, Math.round(chartMax / 3), Math.round((2 * chartMax) / 3), chartMax];
-  const labelStride = Math.max(1, Math.ceil(callsPerDay.length / 8));
 
   return (
     <div className="space-y-4 font-sans text-text-primary">
@@ -214,238 +259,214 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
 
       {/* Top Summary: 3x2 KPI Cards (2/3) + Bee Usage Meter Card (1/3) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-        <div className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-3 gap-3.5 auto-rows-fr">
-        {/* Customers Called / Total Calls */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            setCallsFilterOutcome('all');
-            setActiveTab('calls');
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              setCallsFilterOutcome('all');
-              setActiveTab('calls');
-            }
-          }}
-          className="p-4 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm transition hover:shadow-md group cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-text-secondary group-hover:text-text-primary">
-            <Users className="h-4 w-4 text-brand" />
-            <span>Customers called</span>
-          </div>
-          <div className="text-2xl font-bold mt-2 tracking-tight text-text-primary">
-            {isLoading && !metrics ? (
-              <span className="text-text-secondary animate-pulse text-xl">Loading...</span>
-            ) : metrics ? (
-              metrics.kpis?.customersCalled?.value ?? funnel?.totalCalls ?? 0
-            ) : (
-              '-'
-            )}
-          </div>
-          <div className="text-xs text-text-secondary mt-0.5">
-            {isLoading && !metrics
-              ? 'Loading metrics...'
-              : metrics
-              ? metrics.kpis?.customersCalled?.subtitle || '0 call attempts'
-              : error
-              ? 'Unavailable'
-              : '-'}
-          </div>
-        </div>
+        <div className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3.5 auto-rows-fr">
+          {(() => {
+            const compLabel =
+              homeDateRange === 'today'
+                ? 'vs yesterday'
+                : homeDateRange === 'yesterday'
+                ? 'vs prior day'
+                : homeDateRange.startsWith('custom:')
+                ? 'vs prev period'
+                : `vs prev ${homeDateRange}`;
+            return [
+              {
+                key: 'customersCalled',
+                label: 'Customers called',
+                value: metrics?.kpis?.customersCalled?.value ?? funnel?.totalCalls ?? 0,
+                deltaPct: metrics?.kpis?.customersCalled?.deltaPct,
+                icon: Users,
+                iconWrapClass: 'bg-[#E6F4F1] text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300',
+                isDanger: false,
+                onActivate: () => {
+                  setCallsFilterOutcome('all');
+                  setActiveTab('calls');
+                },
+              },
+              {
+                key: 'reached',
+                label: 'Reached',
+                value: metrics?.kpis?.reached?.value ?? funnel?.reached ?? 0,
+                deltaPct: metrics?.kpis?.reached?.deltaPct,
+                icon: PhoneIncoming,
+                iconWrapClass: 'bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300',
+                isDanger: false,
+                onActivate: () => {
+                  setCallsFilterOutcome('all');
+                  setActiveTab('calls');
+                },
+              },
+              {
+                key: 'warrantyLeads',
+                label: 'Warranty leads',
+                value: metrics?.kpis?.warrantyLeads?.value ?? metrics?.counts?.warrantyLeadsCount ?? 0,
+                deltaPct: metrics?.kpis?.warrantyLeads?.deltaPct,
+                icon: ShieldCheck,
+                iconWrapClass: 'bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300',
+                isDanger: false,
+                onActivate: () => {
+                  setCallsFilterOutcome('INTERESTED_WARRANTY');
+                  setActiveTab('calls');
+                },
+              },
+              {
+                key: 'newWorkLeads',
+                label: 'New Job leads',
+                value: metrics?.kpis?.newWorkLeads?.value ?? metrics?.counts?.newWorkLeadsCount ?? 0,
+                deltaPct: metrics?.kpis?.newWorkLeads?.deltaPct,
+                icon: Hammer,
+                iconWrapClass: 'bg-[#DBEAFE] text-[#1D4ED8] dark:bg-blue-950/60 dark:text-blue-300',
+                isDanger: false,
+                onActivate: () => {
+                  setCallsFilterOutcome('INTERESTED_NEW_WORK');
+                  setActiveTab('calls');
+                },
+              },
+              {
+                key: 'inQueue',
+                label: 'In queue',
+                value: metrics?.kpis?.inQueue?.value ?? funnel?.queued ?? 0,
+                deltaPct: undefined,
+                icon: ListOrdered,
+                iconWrapClass: 'bg-[#FEF3C7] text-[#B45309] dark:bg-amber-950/60 dark:text-amber-300',
+                isDanger: false,
+                onActivate: () => setActiveTab('queue'),
+              },
+              {
+                key: 'needsHuman',
+                label: 'Needs a human',
+                value: metrics?.kpis?.needsHumanCount?.value ?? needsHumanList.length,
+                deltaPct: undefined,
+                icon: AlertTriangle,
+                iconWrapClass: 'bg-danger/15 text-danger-strong',
+                isDanger: true,
+                onActivate: () => {
+                  const el = document.getElementById('needs-human-section');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                },
+              },
+              {
+                key: 'tasksCreated',
+                label: 'Tasks created',
+                value: metrics?.kpis?.tasksCreated?.value ?? 0,
+                deltaPct: metrics?.kpis?.tasksCreated?.deltaPct,
+                icon: ClipboardList,
+                iconWrapClass: 'bg-[#EDE9FE] text-[#6D28D9] dark:bg-violet-950/60 dark:text-violet-300',
+                isDanger: false,
+                onActivate: () => {
+                  if (onNavigate) onNavigate('/tasks');
+                },
+              },
+              {
+                key: 'tasksClosed',
+                label: 'Tasks closed',
+                value: metrics?.kpis?.tasksClosed?.value ?? 0,
+                deltaPct: metrics?.kpis?.tasksClosed?.deltaPct,
+                icon: CheckCircle2,
+                iconWrapClass: 'bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300',
+                isDanger: false,
+                onActivate: () => {
+                  if (onNavigate) onNavigate('/tasks');
+                },
+              },
+            ].map((card) => {
+              const Icon = card.icon;
+              const hasDelta = metrics && typeof card.deltaPct === 'number';
+              const delta = card.deltaPct ?? 0;
+              return (
+                <div
+                  key={card.key}
+                  role="button"
+                  tabIndex={0}
+                  onClick={card.onActivate}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') card.onActivate();
+                  }}
+                  className={
+                    card.isDanger
+                      ? 'p-5 rounded-2xl bg-danger-surface/35 border border-danger-border/90 hover:border-danger-strong/50 text-left shadow-sm hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between'
+                      : 'p-5 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between'
+                  }
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span
+                      className={
+                        card.isDanger
+                          ? 'text-xs font-semibold text-danger-text'
+                          : 'text-xs font-semibold text-text-secondary group-hover:text-text-primary transition-colors'
+                      }
+                    >
+                      {card.label}
+                    </span>
+                    <div className={`size-9 rounded-xl flex items-center justify-center shrink-0 ${card.iconWrapClass}`}>
+                      <Icon className="h-4 w-4" />
+                    </div>
+                  </div>
 
-        {/* Reached */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            setCallsFilterOutcome('all');
-            setActiveTab('calls');
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              setCallsFilterOutcome('all');
-              setActiveTab('calls');
-            }
-          }}
-          className="p-4 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm transition hover:shadow-md group cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-text-secondary group-hover:text-text-primary">
-            <PhoneIncoming className="h-4 w-4 text-success-text" />
-            <span>Reached</span>
-          </div>
-          <div className="text-2xl font-bold mt-2 tracking-tight text-text-primary">
-            {isLoading && !metrics ? (
-              <span className="text-text-secondary animate-pulse text-xl">Loading...</span>
-            ) : metrics ? (
-              metrics.kpis?.reached?.value ?? funnel?.reached ?? 0
-            ) : (
-              '-'
-            )}
-          </div>
-          <div className="text-xs text-text-secondary mt-0.5">
-            {isLoading && !metrics
-              ? 'Loading metrics...'
-              : metrics
-              ? metrics.kpis?.reached?.subtitle || `${funnel?.reachRate ?? 0}% reach rate`
-              : error
-              ? 'Unavailable'
-              : '-'}
-          </div>
-        </div>
+                  <div className="mt-4 space-y-2">
+                    <div className="flex items-end justify-between gap-2">
+                      <div
+                        className={
+                          card.isDanger
+                            ? 'text-3xl font-bold tracking-tight tabular-nums text-danger-strong leading-none'
+                            : 'text-3xl font-bold tracking-tight tabular-nums text-text-primary leading-none'
+                        }
+                      >
+                        {isLoading && !metrics ? (
+                          <span
+                            className={
+                              card.isDanger
+                                ? 'text-danger-text animate-pulse text-lg'
+                                : 'text-text-secondary animate-pulse text-lg'
+                            }
+                          >
+                            Loading...
+                          </span>
+                        ) : metrics ? (
+                          card.value
+                        ) : (
+                          '-'
+                        )}
+                      </div>
+                      <ArrowUpRight
+                        className={
+                          card.isDanger
+                            ? 'h-4 w-4 text-danger-text opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0'
+                            : 'h-4 w-4 text-text-secondary opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0'
+                        }
+                      />
+                    </div>
 
-        {/* Warranty leads */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            setCallsFilterOutcome('INTERESTED_WARRANTY');
-            setActiveTab('calls');
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              setCallsFilterOutcome('INTERESTED_WARRANTY');
-              setActiveTab('calls');
-            }
-          }}
-          className="p-4 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm transition hover:shadow-md group cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-text-secondary group-hover:text-text-primary">
-            <ShieldCheck className="h-4 w-4 text-success-text" />
-            <span>Warranty leads</span>
-          </div>
-          <div className="text-2xl font-bold mt-2 tracking-tight text-text-primary">
-            {isLoading && !metrics ? (
-              <span className="text-text-secondary animate-pulse text-xl">Loading...</span>
-            ) : metrics ? (
-              metrics.kpis?.warrantyLeads?.value ?? metrics.counts?.warrantyLeadsCount ?? 0
-            ) : (
-              '-'
-            )}
-          </div>
-          <div className="text-xs text-text-secondary mt-0.5">
-            {isLoading && !metrics
-              ? 'Loading metrics...'
-              : metrics
-              ? metrics.kpis?.warrantyLeads?.subtitle || '0 won'
-              : error
-              ? 'Unavailable'
-              : '-'}
-          </div>
-        </div>
-
-        {/* New Job leads */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            setCallsFilterOutcome('INTERESTED_NEW_WORK');
-            setActiveTab('calls');
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              setCallsFilterOutcome('INTERESTED_NEW_WORK');
-              setActiveTab('calls');
-            }
-          }}
-          className="p-4 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm transition hover:shadow-md group cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-text-secondary group-hover:text-text-primary">
-            <Hammer className="h-4 w-4 text-info-text" />
-            <span>New Job leads</span>
-          </div>
-          <div className="text-2xl font-bold mt-2 tracking-tight text-text-primary">
-            {isLoading && !metrics ? (
-              <span className="text-text-secondary animate-pulse text-xl">Loading...</span>
-            ) : metrics ? (
-              metrics.kpis?.newWorkLeads?.value ?? metrics.counts?.newWorkLeadsCount ?? 0
-            ) : (
-              '-'
-            )}
-          </div>
-          <div className="text-xs text-text-secondary mt-0.5">
-            {isLoading && !metrics
-              ? 'Loading metrics...'
-              : metrics
-              ? metrics.kpis?.newWorkLeads?.subtitle || '$0 estimated'
-              : error
-              ? 'Unavailable'
-              : '-'}
-          </div>
-        </div>
-
-        {/* In queue */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => setActiveTab('queue')}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveTab('queue')}
-          className="p-4 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm transition hover:shadow-md group cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-text-secondary group-hover:text-text-primary">
-            <ListOrdered className="h-4 w-4 text-warning-text" />
-            <span>In queue</span>
-          </div>
-          <div className="text-2xl font-bold mt-2 tracking-tight text-text-primary">
-            {isLoading && !metrics ? (
-              <span className="text-text-secondary animate-pulse text-xl">Loading...</span>
-            ) : metrics ? (
-              metrics.kpis?.inQueue?.value ?? funnel?.queued ?? 0
-            ) : (
-              '-'
-            )}
-          </div>
-          <div className="text-xs text-text-secondary mt-0.5">
-            {isLoading && !metrics
-              ? 'Loading metrics...'
-              : metrics
-              ? metrics.kpis?.inQueue?.subtitle || ''
-              : error
-              ? 'Unavailable'
-              : '-'}
-          </div>
-        </div>
-
-        {/* Needs Human */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            const el = document.getElementById('needs-human-section');
-            if (el) el.scrollIntoView({ behavior: 'smooth' });
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              const el = document.getElementById('needs-human-section');
-              if (el) el.scrollIntoView({ behavior: 'smooth' });
-            }
-          }}
-          className="p-4 rounded-2xl bg-danger-surface/40 border border-danger-border text-left shadow-sm transition hover:shadow-md group cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-danger-text">
-            <AlertTriangle className="h-4 w-4 text-danger-strong" />
-            <span>Needs a human</span>
-          </div>
-          <div className="text-2xl font-bold mt-2 tracking-tight text-danger-strong">
-            {isLoading && !metrics ? (
-              <span className="text-danger-text animate-pulse text-xl">Loading...</span>
-            ) : metrics ? (
-              metrics.kpis?.needsHumanCount?.value ?? needsHumanList.length
-            ) : (
-              '-'
-            )}
-          </div>
-          <div className="text-xs text-danger-text/80 mt-0.5">
-            {isLoading && !metrics
-              ? 'Loading metrics...'
-              : metrics
-              ? 'Action required by office'
-              : error
-              ? 'Unavailable'
-              : '-'}
-          </div>
-        </div>
+                    {isLoading && !metrics ? (
+                      <div className="text-[11px] text-text-secondary">Loading metrics...</div>
+                    ) : !metrics && error ? (
+                      <div className="text-[11px] text-text-secondary">Unavailable</div>
+                    ) : hasDelta ? (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={
+                            delta > 0
+                              ? 'inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300 px-2 py-0.5 text-[11px] font-semibold tabular-nums'
+                              : delta < 0
+                              ? 'inline-flex items-center gap-1 rounded-full bg-[#FEE2E2] text-[#B91C1C] dark:bg-rose-950/60 dark:text-rose-300 px-2 py-0.5 text-[11px] font-semibold tabular-nums'
+                              : 'inline-flex items-center gap-1 rounded-full bg-slate-100 text-text-secondary dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold tabular-nums'
+                          }
+                        >
+                          {delta > 0 ? (
+                            <TrendingUp className="h-3 w-3" />
+                          ) : delta < 0 ? (
+                            <TrendingDown className="h-3 w-3" />
+                          ) : null}
+                          {delta > 0 ? `+${delta}%` : `${delta}%`}
+                        </span>
+                        <span className="text-[11px] text-text-secondary">{compLabel}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            });
+          })()}
         </div>
 
         <BeeUsageMeterCard
@@ -458,147 +479,38 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
         />
       </div>
 
+      {/* Pay-as-you-go tracker (Level 3 only, hidden when PAYG is off) */}
+      {beeUsage?.payg.enabled && (
+        <BeePaygTrackerCard
+          usage={beeUsage}
+          onOpenModal={() => onOpenUsageModal?.()}
+        />
+      )}
+
       {/* Row 1: Calls Per Day (full width) */}
-      <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">Calls per day</Heading>
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-text-secondary">
-                  {callsPerDayLoading ? 'Updating...' : 'by outcome tag'}
-                </span>
-                <BeeDateRangeChip
-                  value={callsPerDayRange ?? homeDateRange}
-                  onChange={handleCallsPerDayRangeChange}
-                />
-              </div>
-            </div>
-
-            {/* Interactive SVG Stacked Bar Chart */}
-            {callsPerDay.length > 0 ? (
-              <div className="relative w-full overflow-hidden">
-                <svg viewBox={`0 0 ${svgWidth} ${svgHeight}`} className="w-full h-auto max-h-[210px]">
-                  {/* Horizontal reference gridlines */}
-                  {yTicks.map((v) => {
-                    const y = svgHeight - padBottom - (v / chartMax) * (svgHeight - padBottom - 12);
-                    return (
-                      <g key={v}>
-                        <line
-                          x1={padLeft}
-                          x2={svgWidth - 8}
-                          y1={y}
-                          y2={y}
-                          stroke="currentColor"
-                          className="text-border"
-                          strokeWidth="1"
-                        />
-                        <text
-                          x={padLeft - 6}
-                          y={y + 3}
-                          textAnchor="end"
-                          className="text-[10px] fill-text-soft font-mono"
-                        >
-                          {v}
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                  {/* Day Bars */}
-                  {callsPerDay.map((day, i) => {
-                    let currentY = svgHeight - padBottom;
-                    const x = padLeft + i * step + (step - barWidth) / 2;
-
-                    const outcomeKeys = Object.keys(day.outcomes || {});
-
-                    return (
-                      <g
-                        key={day.date}
-                        onMouseEnter={() => setHoveredDay(day)}
-                        onMouseLeave={() => setHoveredDay(null)}
-                        className="cursor-pointer transition-opacity hover:opacity-85"
-                      >
-                        {outcomeKeys.map((key) => {
-                          const count = day.outcomes[key] || 0;
-                          if (!count) return null;
-                          const h = (count / chartMax) * (svgHeight - padBottom - 12);
-                          currentY -= h;
-                          const fill = getOutcomeColor(key);
-                          return (
-                            <rect
-                              key={key}
-                              x={x}
-                              y={currentY}
-                              width={barWidth}
-                              height={h}
-                              fill={fill}
-                              rx={2}
-                            />
-                          );
-                        })}
-
-                        {/* Day Label on X Axis */}
-                        {((i % labelStride === 0 &&
-                          (labelStride === 1 || callsPerDay.length - 1 - i >= Math.ceil(labelStride / 2))) ||
-                          i === callsPerDay.length - 1) && (
-                          <text
-                            x={x + barWidth / 2}
-                            y={svgHeight - 6}
-                            textAnchor="middle"
-                            className="text-[10px] fill-text-soft font-medium"
-                          >
-                            {day.dayLabel}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </svg>
-
-                {/* Hover Tooltip Overlay */}
-                {hoveredDay && (
-                  <div className="absolute top-2 right-2 bg-ocean-900 text-on-fill text-[11px] p-2.5 rounded-xl shadow-lg z-10 pointer-events-none border border-ocean-700">
-                    <div className="font-bold border-b border-ocean-700 pb-1 mb-1 text-on-fill">
-                      {hoveredDay.dayLabel} ({hoveredDay.total} calls)
-                    </div>
-                    {Object.entries(hoveredDay.outcomes || {}).map(([k, v]: [string, any]) =>
-                      v > 0 ? (
-                        <div key={k} className="flex items-center justify-between gap-3 text-xs">
-                          <span className="flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-full inline-block"
-                              style={{ background: getOutcomeColor(k) }}
-                            />
-                            {formatSnakeCase(k)}
-                          </span>
-                          <strong className="font-bold">{v}</strong>
-                        </div>
-                      ) : null
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-[180px] text-xs text-text-secondary">
-                {isLoading && !metrics ? (
-                  <span className="animate-pulse">Loading call activity...</span>
-                ) : (
-                  <span>No call activity data to display</span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Outcome Tag Legend */}
-          <div className="pt-3 border-t border-border mt-3 flex flex-wrap gap-x-3.5 gap-y-1.5 text-[11px] text-text-secondary">
-            {Object.entries(OUTCOME_COLORS).map(([tag, color]) => (
-              <span key={tag} className="inline-flex items-center gap-1.5 font-medium">
-                <i className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: color }} />
-                {tag}
-              </span>
-            ))}
-          </div>
-        </div>
+      <CallsPerDayChart
+        data={callsPerDayRows}
+        rangeLabel={formatBeeDateRangeLabel(callsPerDayRange ?? homeDateRange)}
+        isLoading={callsPerDayLoading || (isLoading && !metrics)}
+        getLogsHref={buildBeeCallLogsHref}
+        onNavigate={(href, filter) => {
+          if (onNavigate) {
+            onNavigate(href);
+            return;
+          }
+          setCallsFilters({
+            agent: 'all',
+            outcome: filter.outcomes?.join(',') || 'all',
+          });
+          setActiveTab('calls');
+        }}
+        headerRight={
+          <BeeDateRangeChip
+            value={callsPerDayRange ?? homeDateRange}
+            onChange={handleCallsPerDayRangeChange}
+          />
+        }
+      />
 
       {/* Owner Analytics Graphs (6 Recharts cards in 2-column rows) */}
       <BeeOwnerGraphs
@@ -608,17 +520,36 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
         isLoading={isLoading && !metrics}
         dateRange={homeDateRange}
         onFilterCallLogs={(outcome) => {
-          setCallsFilterOutcome(outcome);
+          setCallsFilters({ agent: 'all', outcome });
           setActiveTab('calls');
         }}
       />
 
-      {/* Row 2: Needs a Human & Upcoming Warranty Expirations (2 cards per row) */}
+      {/* Job type responsiveness (Responsiveness matrix + Outcome breakdown) */}
+      <BeeJobTypeResponsivenessCard
+        data={metrics?.jobTypeResponsiveness}
+        calls={calls}
+        isLoading={isLoading && !metrics}
+        dateRange={homeDateRange}
+      />
+
+      {/* Row 2: Opportunities by agent & Needs a Human (2 cards per row) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+        <BeeOpportunitiesByAgentCard
+          data={metrics?.opportunitiesByAgent}
+          calls={calls}
+          isLoading={isLoading && !metrics}
+          dateRange={homeDateRange}
+          onFilterCallLogs={({ agentId, outcome }) => {
+            setCallsFilters({ agent: agentId || 'all', outcome });
+            setActiveTab('calls');
+          }}
+        />
+
         {/* Needs a Human Card */}
         <div
           id="needs-human-section"
-          className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm h-[330px] flex flex-col gap-3"
+          className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm h-[380px] flex flex-col gap-3"
         >
           <div className="flex items-center justify-between border-b border-border pb-3 shrink-0">
             <Heading level={3} scale="sm" className="font-bold flex items-center gap-2 text-text-primary">
@@ -688,68 +619,6 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal }) => {
                   : 'No active human assistance requests. All calls handled autonomously by Bee!'}
               </div>
             )}
-          </div>
-        </div>
-
-        {/* Upcoming Warranty Expirations (< 30 days) */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm h-[330px] flex flex-col justify-between">
-          <div className="flex flex-col flex-1 min-h-0">
-            <div className="flex items-center justify-between border-b border-border pb-3 mb-3 shrink-0">
-              <Heading level={3} scale="sm" className="font-bold text-text-primary">Upcoming warranty expirations</Heading>
-              <span className="text-xs text-text-secondary font-medium">next 30 days</span>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto pr-1">
-              <Table className="w-full text-left text-xs border-collapse">
-                <TableHeader>
-                  <TableRow className="border-b border-border text-text-secondary font-semibold uppercase tracking-wider text-[11px]">
-                    <TableHead className="pb-2.5 font-bold">Customer</TableHead>
-                    <TableHead className="pb-2.5 font-bold">Job</TableHead>
-                    <TableHead className="pb-2.5 font-bold">Ends</TableHead>
-                    <TableHead className="pb-2.5 font-bold text-right">Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="divide-y divide-border">
-                  {upcomingList.map((row) => (
-                    <TableRow key={row.id} className="hover:bg-muted/30 transition">
-                      <TableCell><span className="font-bold text-text-primary">{row.customerName}</span></TableCell>
-                      <TableCell><span className="text-text-secondary">{row.job}</span></TableCell>
-                      <TableCell><span className="font-medium text-text-primary">{row.warrantyEndDate}</span></TableCell>
-                      <TableCell>
-                        <div className="flex justify-end">
-                          <BeeStatusTag status={row.status} />
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {upcomingList.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-center py-8 text-xs text-text-secondary">
-                        {isLoading && !metrics
-                          ? 'Loading upcoming expirations...'
-                          : error
-                          ? 'Unable to load upcoming expirations.'
-                          : 'No upcoming warranty expirations found.'}
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-border mt-3 text-xs text-text-secondary flex items-center justify-between">
-            <span>Jobs approaching expiration enter the dial queue automatically.</span>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setActiveTab('queue')}
-              className="h-auto p-0"
-            >
-              <span className="text-brand hover:underline font-semibold text-xs flex items-center gap-0.5">
-                View Queue <ChevronRight className="h-3 w-3" />
-              </span>
-            </Button>
           </div>
         </div>
       </div>

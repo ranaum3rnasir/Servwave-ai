@@ -8,6 +8,7 @@ import {
   MinutePack,
   PlanOption,
   UsageHistoryCycle,
+  computeUsageCalculations,
   formatCurrency,
   formatMinutes,
   formatWholeCurrency,
@@ -113,12 +114,14 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   };
 
   const daysRemaining = Math.max(0, usage.cycle.daysInCycle - usage.cycle.dayOfCycle);
-  const planLeft = Math.max(usage.plan.includedMinutes - usage.plan.usedMinutes, 0);
-  const availableNow = planLeft + usage.extra.availableMinutes;
-  const barScale = usage.plan.includedMinutes + usage.extra.availableMinutes || 1;
-  const usedPct = (Math.min(usage.plan.usedMinutes, usage.plan.includedMinutes) / barScale) * 100;
-  const planLeftPct = (planLeft / barScale) * 100;
-  const extraPct = (usage.extra.availableMinutes / barScale) * 100;
+  const calc = computeUsageCalculations(usage);
+  const planLeft = calc.planRemaining;
+  const availableNow = calc.prepaidLeft;
+  const barScale = calc.prepaidTotal || 1;
+  const planUsedPct = (calc.planUsed / barScale) * 100;
+  const planLeftPct = (calc.planRemaining / barScale) * 100;
+  const extraUsedPct = (calc.extraUsed / barScale) * 100;
+  const extraLeftPct = (calc.extraRemaining / barScale) * 100;
 
   const selectedPack = useMemo(
     () => packs.find((p) => p.id === selectedPackId) || packs[0],
@@ -201,36 +204,69 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
               {formatMinutes(availableNow)} min
             </strong>
           </div>
-          <div className="flex h-3.5 rounded-full overflow-hidden bg-border">
-            <div style={{ width: `${usedPct}%`, backgroundColor: BEE_USAGE_COLORS.used }} />
-            <div style={{ width: `${planLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.plan }} />
-            <div style={{ width: `${extraPct}%`, backgroundColor: BEE_USAGE_COLORS.extra }} />
+          <div data-testid="modal-balance-bar" className="flex h-3.5 rounded-full overflow-hidden bg-border">
+            {calc.planUsed > 0 && (
+              <div
+                data-testid="modal-bar-plan-used"
+                style={{ width: `${planUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.planUsed }}
+              />
+            )}
+            {calc.planRemaining > 0 && (
+              <div
+                data-testid="modal-bar-plan-remaining"
+                style={{ width: `${planLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.plan }}
+              />
+            )}
+            {calc.extraTotal > 0 && calc.extraUsed > 0 && (
+              <div
+                data-testid="modal-bar-extra-used"
+                style={{ width: `${extraUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.extraUsed }}
+              />
+            )}
+            {calc.extraTotal > 0 && calc.extraRemaining > 0 && (
+              <div
+                data-testid="modal-bar-extra-remaining"
+                style={{ width: `${extraLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.extra }}
+              />
+            )}
           </div>
           <div className="flex flex-wrap gap-4 text-xs text-text-primary">
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-plan-used">
               <span
                 aria-hidden="true"
                 className="size-2.5 rounded-[3px]"
-                style={{ backgroundColor: BEE_USAGE_COLORS.used }}
+                style={{ backgroundColor: BEE_USAGE_COLORS.planUsed }}
               />
-              Used {formatMinutes(usage.plan.usedMinutes)}
+              Plan used {formatMinutes(calc.planUsed)}
             </span>
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-plan-left">
               <span
                 aria-hidden="true"
                 className="size-2.5 rounded-[3px]"
                 style={{ backgroundColor: BEE_USAGE_COLORS.plan }}
               />
-              Plan left {formatMinutes(planLeft)} of {formatMinutes(usage.plan.includedMinutes)}
+              Plan left {formatMinutes(calc.planRemaining)} of {formatMinutes(calc.planTotal)}
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="size-2.5 rounded-[3px]"
-                style={{ backgroundColor: BEE_USAGE_COLORS.extra }}
-              />
-              Extra minutes {formatMinutes(usage.extra.availableMinutes)}
-            </span>
+            {calc.extraTotal > 0 && calc.extraUsed > 0 && (
+              <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-extra-used">
+                <span
+                  aria-hidden="true"
+                  className="size-2.5 rounded-[3px]"
+                  style={{ backgroundColor: BEE_USAGE_COLORS.extraUsed }}
+                />
+                Extra used {formatMinutes(calc.extraUsed)}
+              </span>
+            )}
+            {calc.extraTotal > 0 && (
+              <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-extra-left">
+                <span
+                  aria-hidden="true"
+                  className="size-2.5 rounded-[3px]"
+                  style={{ backgroundColor: BEE_USAGE_COLORS.extra }}
+                />
+                Extra left {formatMinutes(calc.extraRemaining)} of {formatMinutes(calc.extraTotal)}
+              </span>
+            )}
           </div>
           <p className="m-0 text-xs text-text-secondary">{BEE_USAGE_COPY.balanceHint}</p>
         </div>
@@ -473,6 +509,22 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                             className="w-14 bg-white text-text-primary border border-slate-300 rounded px-1.5 py-0.5 text-xs"
                           />
                         </span>
+                        {(() => {
+                          const customEntered = Number(
+                            customInput || (isCustomCap ? capAmount : 0)
+                          );
+                          if (!Number.isFinite(customEntered) || customEntered <= 0) {
+                            return null;
+                          }
+                          return (
+                            <small
+                              data-testid="custom-cap-minutes"
+                              className="text-[11px] opacity-85"
+                            >
+                              ≈ {formatMinutes(Math.floor(customEntered / rate))} min
+                            </small>
+                          );
+                        })()}
                       </label>
                     </div>
 

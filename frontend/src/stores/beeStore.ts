@@ -40,11 +40,15 @@ interface BeeState {
   calls: BeeCallLogItem[];
   callsTotal: number;
   callsPage: number;
+  callsPageSize: number;
   callsFilterOutcome: string;
+  callsFilterAgent: string;
   callsSearch: string;
   selectedCallDetail: BeeCallLogItem | null;
-  loadCalls: (page?: number) => Promise<void>;
+  loadCalls: (page?: number, limit?: number, extra?: { from?: string; to?: string }) => Promise<void>;
   setCallsFilterOutcome: (outcome: string) => void;
+  setCallsFilterAgent: (agent: string) => void;
+  setCallsFilters: (filters: { outcome?: string; agent?: string }) => void;
   setCallsSearch: (search: string) => void;
   openCallDetail: (call: BeeCallLogItem) => void;
   closeCallDetail: () => void;
@@ -147,23 +151,31 @@ export const useBeeStore = create<BeeState>()(
       calls: [],
       callsTotal: 0,
       callsPage: 1,
+      callsPageSize: 25,
       callsFilterOutcome: 'all',
+      callsFilterAgent: 'all',
       callsSearch: '',
       selectedCallDetail: null,
-      loadCalls: async (page = 1, limit = 100) => {
+      loadCalls: async (page, limit, extra) => {
         try {
           if (get().calls.length === 0) set({ isLoading: true, error: null });
-          const { callsFilterOutcome, callsSearch } = get();
+          const { callsFilterOutcome, callsFilterAgent, callsSearch, callsPage, callsPageSize } = get();
+          const targetPage = page ?? callsPage;
+          const targetLimit = limit ?? callsPageSize;
           const res = await beeApi.getCalls({
-            page,
-            limit,
+            page: targetPage,
+            limit: targetLimit,
             outcome: callsFilterOutcome,
+            agent: callsFilterAgent,
             search: callsSearch,
+            from: extra?.from,
+            to: extra?.to,
           });
           set({
             calls: res.records,
             callsTotal: res.total,
-            callsPage: page,
+            callsPage: targetPage,
+            callsPageSize: targetLimit,
             isLoading: false,
           });
         } catch (err: any) {
@@ -172,6 +184,17 @@ export const useBeeStore = create<BeeState>()(
       },
   setCallsFilterOutcome: (outcome) => {
     set({ callsFilterOutcome: outcome });
+    get().loadCalls(1);
+  },
+  setCallsFilterAgent: (agent) => {
+    set({ callsFilterAgent: agent });
+    get().loadCalls(1);
+  },
+  setCallsFilters: ({ outcome, agent }) => {
+    set((state) => ({
+      callsFilterOutcome: outcome !== undefined ? outcome : state.callsFilterOutcome,
+      callsFilterAgent: agent !== undefined ? agent : state.callsFilterAgent,
+    }));
     get().loadCalls(1);
   },
   setCallsSearch: (search) => {
@@ -602,6 +625,7 @@ registerStoreReset(() => {
     callsTotal: 0,
     callsPage: 1,
     callsFilterOutcome: 'all',
+    callsFilterAgent: 'all',
     callsSearch: '',
     selectedCallDetail: null,
     queueItems: [],

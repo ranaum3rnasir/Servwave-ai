@@ -223,12 +223,6 @@ export interface BeeRecentCallItem {
 }
 
 export interface BeeOwnerAnalytics {
-  valueVsCostByDay: Array<{
-    date: string;
-    dayLabel: string;
-    pipelineValue: number;
-    callCost: number;
-  }>;
   outcomeBuckets: {
     opportunities: number;
     needsFollowUp: number;
@@ -262,6 +256,31 @@ export interface BeeOwnerAnalytics {
   }>;
 }
 
+export interface BeeJobTypeResponsiveness {
+  jobType: string;
+  jobsDialed: number;
+  jobsAnswered: number;
+  answerRate: number;
+  interestedWarranty: number;
+  interestedNewWork: number;
+  callbackRequested: number;
+  alreadyCovered: number;
+  notInterested: number;
+  otherAnswered: number;
+  answeredCalls: number;
+  interestRate: number;
+  lowSample: boolean;
+}
+
+export interface BeeOpportunityByAgent {
+  agentId: string;
+  agentName: string;
+  opportunities: number;
+  warrantyCount: number;
+  newWorkCount: number;
+  pct: number;
+}
+
 export interface BeeMetricsResponse {
   ok: boolean;
   isActive: boolean;
@@ -271,12 +290,14 @@ export interface BeeMetricsResponse {
     timezone: string;
   };
   kpis: {
-    customersCalled?: { value: number; subtitle: string };
-    reached?: { value: number; subtitle: string };
-    warrantyLeads?: { value: number; subtitle: string; count?: number };
-    newWorkLeads?: { value: number; subtitle: string; count?: number };
+    customersCalled?: { value: number; subtitle: string; deltaPct?: number; prevValue?: number };
+    reached?: { value: number; subtitle: string; deltaPct?: number; prevValue?: number };
+    warrantyLeads?: { value: number; subtitle: string; count?: number; deltaPct?: number; prevValue?: number };
+    newWorkLeads?: { value: number; subtitle: string; count?: number; deltaPct?: number; prevValue?: number };
     inQueue?: { value: number; subtitle: string };
     needsHumanCount?: { value: number; subtitle: string };
+    tasksCreated?: { value: number; subtitle: string; deltaPct?: number; prevValue?: number };
+    tasksClosed?: { value: number; subtitle: string; deltaPct?: number; prevValue?: number };
     reachRate?: { value: number; target: number; unit: string };
     warrantyLeadRate?: { value: number; target: number; unit: string };
     newWorkLeadRate?: { value: number; target: number; unit: string };
@@ -287,6 +308,8 @@ export interface BeeMetricsResponse {
   funnel?: BeeFunnelData;
   callsPerDay?: BeeCallsPerDayItem[];
   ownerAnalytics?: BeeOwnerAnalytics;
+  jobTypeResponsiveness?: BeeJobTypeResponsiveness[];
+  opportunitiesByAgent?: BeeOpportunityByAgent[];
   needsHuman?: BeeNeedsHumanItem[];
   upcomingExpirations?: BeeUpcomingExpirationItem[];
   recentCalls?: BeeRecentCallItem[];
@@ -604,7 +627,7 @@ export const beeApi = {
   getMetrics: (range?: string) => api.get<BeeMetricsResponse>('/api/ai-farm/bee/metrics', { params: { range } }).then((r) => r.data),
   toggleStatus: (isActive: boolean) => api.post<{ ok: boolean; isActive: boolean; settings?: BeeSettingsItem }>('/api/ai-farm/bee/toggle-status', { isActive }).then((r) => r.data),
   
-  getCalls: (params?: { page?: number; limit?: number; outcome?: string; search?: string }) =>
+  getCalls: (params?: { page?: number; limit?: number; outcome?: string; agent?: string; search?: string; from?: string; to?: string }) =>
     api.get<{ ok: boolean; records: BeeCallLogItem[]; total: number; totalPages: number }>('/api/ai-farm/bee/calls', { params }).then((r) => r.data),
   getCallDetail: (id: string) =>
     api.get<{ ok: boolean; call: BeeCallLogItem }>(`/api/ai-farm/bee/calls/${id}`).then((r) => r.data),

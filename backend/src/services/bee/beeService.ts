@@ -30,6 +30,22 @@ import {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export interface JobTypeResponsiveness {
+  jobType: string;
+  jobsDialed: number;
+  jobsAnswered: number;
+  answerRate: number;
+  interestedWarranty: number;
+  interestedNewWork: number;
+  callbackRequested: number;
+  alreadyCovered: number;
+  notInterested: number;
+  otherAnswered: number;
+  answeredCalls: number;
+  interestRate: number;
+  lowSample: boolean;
+}
+
 function toDeterministicUuid(str: string, orgId: string): string {
   const hash = crypto.createHash('sha256').update(`${orgId}:${str}`).digest('hex');
   return [
@@ -449,6 +465,53 @@ export class BeeService {
     const reached = rangedCalls.filter((c) => Boolean(c.is_answered)).length;
     const reachRate = totalCalls > 0 ? Math.round((reached / totalCalls) * 100) : 0;
 
+    // Previous equal-length period for KPI delta comparison
+    const prevEnd = new Date(rangeStart.getTime() - 1);
+    const prevStart = new Date(rangeStart);
+    prevStart.setDate(prevStart.getDate() - daysCount);
+    const prevCalls = allCalls.filter((c) => {
+      const t = new Date(c.called_at).getTime();
+      return t >= prevStart.getTime() && t <= prevEnd.getTime();
+    });
+    const prevTotalCalls = prevCalls.length;
+    const prevReached = prevCalls.filter((c) => Boolean(c.is_answered)).length;
+    let prevWarrantyLeadsCount = 0;
+    let prevNewWorkLeadsCount = 0;
+    for (const c of prevCalls) {
+      const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
+      if (parsed.tags.includes('INTERESTED_WARRANTY')) prevWarrantyLeadsCount++;
+      if (parsed.tags.includes('INTERESTED_NEW_WORK')) prevNewWorkLeadsCount++;
+    }
+    const prevTaskIds = Array.from(
+      new Set(prevCalls.map((c) => c.task_id).filter((id): id is string => Boolean(id)))
+    );
+    const rangedTaskIds = Array.from(
+      new Set(rangedCalls.map((c) => c.task_id).filter((id): id is string => Boolean(id)))
+    );
+    const allTrackedTaskIds = Array.from(new Set([...rangedTaskIds, ...prevTaskIds]));
+    const CLOSED_TASK_STATUSES = new Set(['COMPLETED', 'CLOSED', 'DONE']);
+    const taskStatusById = new Map<string, string>();
+    if (allTrackedTaskIds.length > 0) {
+      const trackedTasks = await prisma.task.findMany({
+        where: { organization_id: orgId, id: { in: allTrackedTaskIds } },
+        select: { id: true, status: true },
+      });
+      for (const t of trackedTasks) {
+        taskStatusById.set(t.id, String(t.status || '').toUpperCase());
+      }
+    }
+    const tasksCreatedCount = rangedTaskIds.length;
+    const prevTasksCreatedCount = prevTaskIds.length;
+    const tasksClosedCount = rangedTaskIds.filter((id) =>
+      CLOSED_TASK_STATUSES.has(taskStatusById.get(id) ?? '')
+    ).length;
+    const prevTasksClosedCount = prevTaskIds.filter((id) =>
+      CLOSED_TASK_STATUSES.has(taskStatusById.get(id) ?? '')
+    ).length;
+
+    const calcDeltaPct = (curr: number, prev: number) =>
+      prev > 0 ? Math.round(((curr - prev) / prev) * 100) : curr > 0 ? 100 : 0;
+
     // Calculate Warranty leads & New-work leads from outcome tags
     let warrantyLeadsCount = 0;
     let newWorkLeadsCount = 0;
@@ -745,7 +808,12 @@ export class BeeService {
       const matchedJob =
         (matchedWarranty?.job_id ? orgJobs.find((j) => j.id === matchedWarranty.job_id) : undefined) ||
         (c.customer_id ? orgJobs.find((j) => j.customer_id === c.customer_id) : undefined);
+      const dummyJobType =
+        (c.jev_metadata as any)?.dummyGraphTest && (c.jev_metadata as any)?.jobTypeRef
+          ? String((c.jev_metadata as any).jobTypeRef)
+          : null;
       const jt =
+        dummyJobType ||
         matchedJob?.job_type ||
         matchedJob?.estimate?.job_type ||
         matchedJob?.lead?.job_type ||
@@ -756,6 +824,42 @@ export class BeeService {
       if (isOpp) jtEntry.opportunities++;
       jobTypeMap.set(jt, jtEntry);
     }
+
+    const oppByAgentMap = new Map<
+      string,
+      { agentId: string; agentName: string; opportunities: number; warrantyCount: number; newWorkCount: number }
+    >();
+    for (const c of rangedCalls) {
+      const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
+      const hasWarranty = parsed.tags.includes('INTERESTED_WARRANTY');
+      const hasNewWork = parsed.tags.includes('INTERESTED_NEW_WORK');
+      if (!hasWarranty && !hasNewWork) continue;
+
+      const agentId = c.agent_id || 'unassigned';
+      const agentObj = c.agent_id ? voiceAgents.find((a) => a.id === c.agent_id) : undefined;
+      const agentName = agentObj?.name || 'Bee Outbound Agent';
+      const existing = oppByAgentMap.get(agentId) || {
+        agentId,
+        agentName,
+        opportunities: 0,
+        warrantyCount: 0,
+        newWorkCount: 0,
+      };
+      existing.opportunities++;
+      if (hasWarranty) existing.warrantyCount++;
+      if (hasNewWork) existing.newWorkCount++;
+      oppByAgentMap.set(agentId, existing);
+    }
+    const totalAgentOpps = Array.from(oppByAgentMap.values()).reduce(
+      (sum, a) => sum + a.opportunities,
+      0
+    );
+    const opportunitiesByAgent = Array.from(oppByAgentMap.values())
+      .map((a) => ({
+        ...a,
+        pct: totalAgentOpps > 0 ? Math.round((a.opportunities / totalAgentOpps) * 100) : 0,
+      }))
+      .sort((a, b) => b.opportunities - a.opportunities);
 
     const reachHeatmap: Array<{
       day: string;
@@ -817,6 +921,12 @@ export class BeeService {
       { window: '61–90 days', count: exp90, estimatedValue: exp90 * avgWarrantyPlanValue },
     ];
 
+    const jobTypeResponsiveness = this.computeJobTypeResponsiveness(
+      rangedCalls,
+      orgJobs,
+      warrantyRecords
+    );
+
     return {
       isActive: settings?.is_active ?? false,
       callWindow: {
@@ -825,20 +935,46 @@ export class BeeService {
         timezone: settings?.timezone ?? 'America/New_York',
       },
       kpis: {
-        customersCalled: { value: totalCalls, subtitle: `${totalCalls} call attempts` },
-        reached: { value: reached, subtitle: `${reachRate}% reach rate` },
+        customersCalled: {
+          value: totalCalls,
+          subtitle: `${totalCalls} call attempts`,
+          deltaPct: calcDeltaPct(totalCalls, prevTotalCalls),
+          prevValue: prevTotalCalls,
+        },
+        reached: {
+          value: reached,
+          subtitle: `${reachRate}% reach rate`,
+          deltaPct: calcDeltaPct(reached, prevReached),
+          prevValue: prevReached,
+        },
         warrantyLeads: {
           value: warrantyLeadsCount,
           subtitle: warrantySubtitle,
           count: warrantyLeadsCount,
+          deltaPct: calcDeltaPct(warrantyLeadsCount, prevWarrantyLeadsCount),
+          prevValue: prevWarrantyLeadsCount,
         },
         newWorkLeads: {
           value: newWorkLeadsCount,
           subtitle: newWorkSubtitle,
           count: newWorkLeadsCount,
+          deltaPct: calcDeltaPct(newWorkLeadsCount, prevNewWorkLeadsCount),
+          prevValue: prevNewWorkLeadsCount,
         },
         inQueue: { value: queuedCount, subtitle: 'pending calls' },
         needsHumanCount: { value: needsHuman.length, subtitle: `${needsHuman.length} open requiring action` },
+        tasksCreated: {
+          value: tasksCreatedCount,
+          subtitle: `${tasksCreatedCount} follow-up tasks`,
+          deltaPct: calcDeltaPct(tasksCreatedCount, prevTasksCreatedCount),
+          prevValue: prevTasksCreatedCount,
+        },
+        tasksClosed: {
+          value: tasksClosedCount,
+          subtitle: `${tasksClosedCount} closed`,
+          deltaPct: calcDeltaPct(tasksClosedCount, prevTasksClosedCount),
+          prevValue: prevTasksClosedCount,
+        },
         reachRate: { value: reachRate, target: 45, unit: '%' },
         warrantyLeadRate: { value: warrantyLeadRate, target: 20, unit: '%' },
       },
@@ -852,6 +988,8 @@ export class BeeService {
         performanceByJobType,
         expiringPipeline,
       },
+      jobTypeResponsiveness,
+      opportunitiesByAgent,
       needsHuman,
       upcomingExpirations,
       recentCalls,
@@ -865,6 +1003,141 @@ export class BeeService {
         leadsCreated: warrantyLeadsCount + newWorkLeadsCount,
       },
     };
+  }
+
+  static computeJobTypeResponsiveness(
+    rangedCalls: Array<any>,
+    orgJobs: Array<any> = [],
+    warrantyRecords: Array<any> = []
+  ): JobTypeResponsiveness[] {
+    if (!Array.isArray(rangedCalls) || rangedCalls.length === 0) return [];
+
+    const jobById = new Map<string, any>();
+    const jobByCustomerId = new Map<string, any>();
+    for (const j of orgJobs) {
+      if (j?.id) jobById.set(j.id, j);
+      if (j?.customer_id && !jobByCustomerId.has(j.customer_id)) {
+        jobByCustomerId.set(j.customer_id, j);
+      }
+    }
+    const warrantyByCustomerId = new Map<string, any>();
+    for (const w of warrantyRecords) {
+      if (w?.customer_id && !warrantyByCustomerId.has(w.customer_id)) {
+        warrantyByCustomerId.set(w.customer_id, w);
+      }
+    }
+
+    const buckets = new Map<
+      string,
+      {
+        dialedJobs: Set<string>;
+        answeredJobs: Set<string>;
+        interestedWarranty: number;
+        interestedNewWork: number;
+        callbackRequested: number;
+        alreadyCovered: number;
+        notInterested: number;
+        otherAnswered: number;
+        answeredCalls: number;
+        interestedCalls: number;
+      }
+    >();
+
+    for (const c of rangedCalls) {
+      const queueStatus = String(c?.queue_item?.status || '').toLowerCase();
+      if (queueStatus === 'skipped' || queueStatus === 'cancelled') {
+        continue;
+      }
+
+      const matchedWarranty =
+        c?.queue_item?.warranty_record ||
+        (c?.customer_id ? warrantyByCustomerId.get(c.customer_id) : undefined);
+      const matchedJob =
+        (matchedWarranty?.job_id ? jobById.get(matchedWarranty.job_id) : undefined) ||
+        (c?.customer_id ? jobByCustomerId.get(c.customer_id) : undefined);
+
+      const dummyJobType =
+        (c?.jev_metadata as any)?.dummyGraphTest && (c?.jev_metadata as any)?.jobTypeRef
+          ? String((c.jev_metadata as any).jobTypeRef)
+          : null;
+      const jobType =
+        dummyJobType ||
+        matchedWarranty?.job_type ||
+        matchedJob?.job_type ||
+        matchedJob?.estimate?.job_type ||
+        matchedJob?.lead?.job_type ||
+        c?.job_type ||
+        'General Service';
+
+      let entry = buckets.get(jobType);
+      if (!entry) {
+        entry = {
+          dialedJobs: new Set<string>(),
+          answeredJobs: new Set<string>(),
+          interestedWarranty: 0,
+          interestedNewWork: 0,
+          callbackRequested: 0,
+          alreadyCovered: 0,
+          notInterested: 0,
+          otherAnswered: 0,
+          answeredCalls: 0,
+          interestedCalls: 0,
+        };
+        buckets.set(jobType, entry);
+      }
+
+      const distinctJobKey = String(c?.queue_item_id || c?.queue_item?.id || c?.id);
+      entry.dialedJobs.add(distinctJobKey);
+
+      if (!c?.is_answered) {
+        continue;
+      }
+
+      entry.answeredJobs.add(distinctJobKey);
+      entry.answeredCalls++;
+
+      const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
+      const primaryTag = parsed.tags[0] || 'OTHER';
+
+      if (primaryTag === 'INTERESTED_WARRANTY') entry.interestedWarranty++;
+      else if (primaryTag === 'INTERESTED_NEW_WORK') entry.interestedNewWork++;
+      else if (primaryTag === 'CALLBACK_REQUESTED') entry.callbackRequested++;
+      else if (primaryTag === 'ALREADY_COVERED') entry.alreadyCovered++;
+      else if (primaryTag === 'NOT_INTERESTED') entry.notInterested++;
+      else entry.otherAnswered++;
+
+      if (
+        parsed.tags.includes('INTERESTED_WARRANTY') ||
+        parsed.tags.includes('INTERESTED_NEW_WORK')
+      ) {
+        entry.interestedCalls++;
+      }
+    }
+
+    return Array.from(buckets.entries())
+      .map(([jobType, entry]) => {
+        const jobsDialed = entry.dialedJobs.size;
+        const jobsAnswered = entry.answeredJobs.size;
+        const answerRate = jobsDialed > 0 ? jobsAnswered / jobsDialed : 0;
+        const interestRate = entry.answeredCalls > 0 ? entry.interestedCalls / entry.answeredCalls : 0;
+
+        return {
+          jobType,
+          jobsDialed,
+          jobsAnswered,
+          answerRate,
+          interestedWarranty: entry.interestedWarranty,
+          interestedNewWork: entry.interestedNewWork,
+          callbackRequested: entry.callbackRequested,
+          alreadyCovered: entry.alreadyCovered,
+          notInterested: entry.notInterested,
+          otherAnswered: entry.otherAnswered,
+          answeredCalls: entry.answeredCalls,
+          interestRate,
+          lowSample: entry.answeredCalls < 20,
+        };
+      })
+      .sort((a, b) => b.jobsDialed - a.jobsDialed || b.interestRate - a.interestRate);
   }
 
   /**

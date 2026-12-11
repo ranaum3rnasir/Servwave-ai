@@ -99,10 +99,10 @@ describe('BeeHomeTab', () => {
     render(<BeeHomeTab />);
 
     expect(screen.getAllByText('42').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('55 call attempts')).toBeInTheDocument();
     expect(screen.getAllByText('19').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('45% reach rate').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('12').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('2')).toBeInTheDocument();
+    expect(screen.queryByText('55 call attempts')).toBeNull();
+    expect(screen.queryByText('45% reach rate')).toBeNull();
   });
 });

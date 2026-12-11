@@ -6,10 +6,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   BEE_USAGE_CONFIG,
   BEE_USAGE_FIXTURES,
-  BeeUsageStatus,
+  BeeUsage,
+  computeBilledMinutes,
   computeGaugeMetrics,
+  computeUsageCalculations,
 } from '@/lib/bee/beeUsageConfig';
 import { BeeUsageMeterCard } from '../components/BeeUsageMeterCard';
+import { BeePaygTrackerCard } from '../components/BeePaygTrackerCard';
 import { BeeUsageModal } from '../components/BeeUsageModal';
 import { setMockBeeUsageFixture, beeUsageService } from '@/lib/api/beeUsage';
 
@@ -31,92 +34,120 @@ function renderWithProviders(ui: React.ReactElement) {
   );
 }
 
-describe('Bee usage meter & spending window', () => {
+describe('Bee usage meter, PAYG tracker & spending window', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
     setMockBeeUsageFixture('on_pace');
   });
 
-  describe('computeGaugeMetrics (zone & fill calculations)', () => {
-    it('sets PAYG orange zone length to 0 when PAYG is off', () => {
-      const m = computeGaugeMetrics(BEE_USAGE_FIXTURES.at_risk);
-      expect(m.paygMinutesCap).toBe(0);
-      expect(m.zones.payg.length).toBe(0);
-      expect(m.fills.payg.length).toBe(0);
-      expect(m.showProjectedTick).toBe(true);
+  describe('computeBilledMinutes & computeGaugeMetrics', () => {
+    it('rounds call duration up to the next full minute and skips failed-before-connect calls', () => {
+      expect(computeBilledMinutes(0)).toBe(0);
+      expect(computeBilledMinutes(1)).toBe(1);
+      expect(computeBilledMinutes(61)).toBe(2);
+      expect(computeBilledMinutes(120)).toBe(2);
+      expect(computeBilledMinutes(95, true)).toBe(0);
     });
 
-    it('computes proportional zones and fills when PAYG is on', () => {
-      const m = computeGaugeMetrics(BEE_USAGE_FIXTURES.billing_per_minute);
-      expect(m.includedMinutes).toBe(600);
-      expect(m.extraTotal).toBe(150);
-      expect(m.paygMinutesCap).toBe(Math.floor(50 / 0.15));
-      expect(m.zones.plan.length).toBeGreaterThan(0);
-      expect(m.zones.extra.length).toBeGreaterThan(0);
-      expect(m.zones.payg.length).toBeGreaterThan(0);
-      expect(m.fills.payg.length).toBeGreaterThan(0);
-      expect(m.showProjectedTick).toBe(false);
+    it('uses only prepaid minutes on the gauge (never PAYG) and hides zero-length segments', () => {
+      const m1 = computeGaugeMetrics(BEE_USAGE_FIXTURES.on_pace);
+      expect(m1.level).toBe(1);
+      expect(m1.segments.planUsed.length).toBeGreaterThan(0);
+      expect(m1.segments.planRemaining.length).toBeGreaterThan(0);
+      expect(m1.segments.extraUsed.length).toBe(0);
+      expect(m1.segments.extraRemaining.length).toBe(0);
+      expect(m1.showProjectedTick).toBe(true);
+
+      const m3 = computeGaugeMetrics(BEE_USAGE_FIXTURES.billing_per_minute);
+      expect(m3.level).toBe(3);
+      expect(m3.prepaidTotal).toBe(750);
+      expect(m3.prepaidLeft).toBe(0);
+      expect(m3.showProjectedTick).toBe(true);
+    });
+
+    it('computes daily pace, projected use, and projected PAYG cost accurately', () => {
+      const calc = computeUsageCalculations(BEE_USAGE_FIXTURES.on_pace);
+      expect(calc.daysElapsed).toBe(16);
+      expect(calc.dailyPace).toBeCloseTo(297 / 16, 4);
+      expect(calc.projectedUse).toBe(557);
+      expect(calc.projectedPaygCost).toBe(0);
     });
   });
 
-  describe('BeeUsageMeterCard across all 5 statuses', () => {
-    const cases: Array<{
-      status: BeeUsageStatus;
-      chip: string;
-      big: string;
-      smallSubstr: string;
-      bannerSubstr?: string;
-    }> = [
-      {
-        status: 'on_pace',
-        chip: 'On pace',
-        big: '453',
-        smallSubstr: 'prepaid min left · projected use 557',
-      },
-      {
-        status: 'at_risk',
-        chip: 'May run out by Dec 10',
-        big: '80',
-        smallSubstr: 'prepaid min left · projected use 690',
-        bannerSubstr: "At this pace you'll run out of minutes around Dec 10",
-      },
-      {
-        status: 'billing_per_minute',
-        chip: 'Billing per minute',
-        big: '$12.45',
-        smallSubstr: 'of $50 cap',
-        bannerSubstr: 'Prepaid minutes ran out on Dec 4',
-      },
-      {
-        status: 'paused_no_minutes',
-        chip: 'Bee paused',
-        big: 'Paused',
-        smallSubstr: '38 calls waiting',
-        bannerSubstr: 'Bee is out of minutes. 38 calls are waiting.',
-      },
-      {
-        status: 'paused_cap_reached',
-        chip: 'Bee paused',
-        big: 'Paused',
-        smallSubstr: '38 calls waiting',
-        bannerSubstr: 'Spend cap reached on Dec 9',
-      },
-    ];
-
-    it.each(cases)('renders $status correctly', ({ status, chip, big, smallSubstr, bannerSubstr }) => {
-      const fixture = BEE_USAGE_FIXTURES[status];
+  describe('Expected results 1–5', () => {
+    it('1. Plan only, 297 of 600 used, day 16 of 30 → green arc, 303 plan min left, projected use 557, On pace, one row', () => {
       renderWithProviders(
-        <BeeUsageMeterCard usage={fixture} onOpenModal={vi.fn()} />
+        <BeeUsageMeterCard usage={BEE_USAGE_FIXTURES.on_pace} onOpenModal={vi.fn()} />
       );
 
-      expect(screen.getByText(chip)).toBeTruthy();
-      expect(screen.getByTestId('gauge-center-big').textContent).toBe(big);
-      expect(screen.getByTestId('gauge-center-small').textContent).toContain(smallSubstr);
+      expect(screen.getByText('On pace')).toBeTruthy();
+      expect(screen.getByTestId('gauge-center-big').textContent).toBe('303');
+      expect(screen.getByTestId('gauge-center-label').textContent).toBe('plan min left');
+      expect(screen.getByTestId('gauge-center-projected').textContent).toBe('projected use 557');
 
-      if (bannerSubstr) {
-        expect(screen.getByText((t) => t.includes(bannerSubstr))).toBeTruthy();
-      }
+      expect(screen.getByTestId('gauge-segment-plan-used')).toBeTruthy();
+      expect(screen.getByTestId('gauge-segment-plan-remaining')).toBeTruthy();
+      expect(screen.queryByTestId('gauge-segment-extra-used')).toBeNull();
+      expect(screen.queryByTestId('gauge-segment-extra-remaining')).toBeNull();
+
+      expect(screen.getByTestId('usage-row-plan')).toBeTruthy();
+      expect(screen.queryByTestId('usage-row-extra')).toBeNull();
+      expect(screen.queryByTestId('usage-row-payg')).toBeNull();
+    });
+
+    it('2. Plan fully used, extra 80 of 150 used, PAYG off → green + violet arc, 70 prepaid min left, plan and extra rows only', () => {
+      renderWithProviders(
+        <BeeUsageMeterCard usage={BEE_USAGE_FIXTURES.using_extra} onOpenModal={vi.fn()} />
+      );
+
+      expect(screen.getByText('Using extra minutes')).toBeTruthy();
+      expect(screen.getByTestId('gauge-center-big').textContent).toBe('70');
+      expect(screen.getByTestId('gauge-center-label').textContent).toBe('prepaid min left');
+
+      expect(screen.getByTestId('gauge-segment-plan-used')).toBeTruthy();
+      expect(screen.queryByTestId('gauge-segment-plan-remaining')).toBeNull();
+      expect(screen.getByTestId('gauge-segment-extra-used')).toBeTruthy();
+      expect(screen.getByTestId('gauge-segment-extra-remaining')).toBeTruthy();
+
+      expect(screen.getByTestId('usage-row-plan')).toBeTruthy();
+      expect(screen.getByTestId('usage-row-extra')).toBeTruthy();
+      expect(screen.queryByTestId('usage-row-payg')).toBeNull();
+    });
+
+    it('3. PAYG on, prepaid used up, $4.20 of $50 spent → gauge fully used, PAYG row with tracker link, tracker card shown, Using pay-as-you-go', () => {
+      renderWithProviders(
+        <>
+          <BeeUsageMeterCard usage={BEE_USAGE_FIXTURES.billing_per_minute} onOpenModal={vi.fn()} />
+          <BeePaygTrackerCard usage={BEE_USAGE_FIXTURES.billing_per_minute} onOpenModal={vi.fn()} />
+        </>
+      );
+
+      expect(screen.getByText('Using pay-as-you-go')).toBeTruthy();
+      expect(screen.getByTestId('gauge-center-big').textContent).toBe('0');
+      expect(screen.getByTestId('gauge-center-label').textContent).toBe('prepaid min left');
+      expect(screen.getByTestId('usage-row-payg')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Pay-as-you-go tracker' })).toBeTruthy();
+      expect(screen.getByTestId('bee-payg-tracker')).toBeTruthy();
+      expect(screen.getAllByText('$4.20 / $50').length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('4. Day 2 of the cycle → badge Too early to tell, no needle, no projected-use text', () => {
+      renderWithProviders(
+        <BeeUsageMeterCard usage={BEE_USAGE_FIXTURES.too_early} onOpenModal={vi.fn()} />
+      );
+
+      expect(screen.getByText('Too early to tell')).toBeTruthy();
+      expect(screen.queryByTestId('gauge-projected-tick')).toBeNull();
+      expect(screen.queryByTestId('gauge-center-projected')).toBeNull();
+    });
+
+    it('5. PAYG spend reaches the cap → badge Paused', () => {
+      renderWithProviders(
+        <BeeUsageMeterCard usage={BEE_USAGE_FIXTURES.paused_cap_reached} onOpenModal={vi.fn()} />
+      );
+
+      expect(screen.getByText('Paused')).toBeTruthy();
     });
 
     it('renders loading skeleton and error retry states', () => {
@@ -139,7 +170,62 @@ describe('Bee usage meter & spending window', () => {
     });
   });
 
-  describe('BeeUsageModal cap validation & admin vs non-admin', () => {
+  describe('BeePaygTrackerCard', () => {
+    it('does not render when PAYG is off', () => {
+      const { container } = renderWithProviders(
+        <BeePaygTrackerCard usage={BEE_USAGE_FIXTURES.on_pace} onOpenModal={vi.fn()} />
+      );
+      expect(container.firstChild).toBeNull();
+    });
+
+    it('renders spend stats, extra-minutes suggestion, daily spend, agent spend, call log, and alert note when PAYG is on', () => {
+      const highProjectedPayg: BeeUsage = {
+        ...BEE_USAGE_FIXTURES.billing_per_minute,
+        plan: { ...BEE_USAGE_FIXTURES.billing_per_minute.plan, usedMinutes: 600 },
+        payg: { ...BEE_USAGE_FIXTURES.billing_per_minute.payg, capAmount: 250 },
+        projection: { ...BEE_USAGE_FIXTURES.billing_per_minute.projection, projectedMinutes: 1500 },
+        cycle: { ...BEE_USAGE_FIXTURES.billing_per_minute.cycle, dayOfCycle: 10, daysInCycle: 30 },
+      };
+
+      renderWithProviders(
+        <BeePaygTrackerCard usage={highProjectedPayg} onOpenModal={vi.fn()} />
+      );
+
+      expect(screen.getByTestId('bee-payg-tracker')).toBeTruthy();
+      expect(screen.getByTestId('payg-extra-suggestion')).toBeTruthy();
+      expect(screen.getByText(/Account owner is notified at 50%, 80%, 100% of the spend cap/i)).toBeTruthy();
+      const firstCallCustomer =
+        BEE_USAGE_FIXTURES.billing_per_minute.payg.callLog?.[0]?.customerName;
+      if (firstCallCustomer) {
+        expect(screen.getAllByText(firstCallCustomer).length).toBeGreaterThanOrEqual(1);
+      }
+    });
+  });
+
+  describe('BeeUsageModal bar rules, cap validation & admin vs non-admin', () => {
+    it('hides extra segment and legend in Minutes available now bar when no extra minutes were bought', async () => {
+      const usage = BEE_USAGE_FIXTURES.on_pace;
+      const plans = await beeUsageService.getPlans();
+      const history = await beeUsageService.getUsageHistory(3);
+
+      renderWithProviders(
+        <BeeUsageModal
+          open
+          onOpenChange={vi.fn()}
+          usage={usage}
+          packs={BEE_USAGE_CONFIG.packs}
+          plans={plans}
+          history={history}
+        />
+      );
+
+      expect(screen.getByTestId('modal-bar-plan-used')).toBeTruthy();
+      expect(screen.getByTestId('modal-bar-plan-remaining')).toBeTruthy();
+      expect(screen.queryByTestId('modal-bar-extra-used')).toBeNull();
+      expect(screen.queryByTestId('modal-bar-extra-remaining')).toBeNull();
+      expect(screen.queryByTestId('modal-legend-extra-left')).toBeNull();
+    });
+
     it('validates cap < spentAmount and disables Save', async () => {
       const usage = BEE_USAGE_FIXTURES.billing_per_minute;
       const plans = await beeUsageService.getPlans();
@@ -160,10 +246,13 @@ describe('Bee usage meter & spending window', () => {
       fireEvent.mouseDown(paygTab);
       fireEvent.click(paygTab);
       const customInput = screen.getByLabelText('Custom cap in dollars');
-      fireEvent.change(customInput, { target: { value: '10' } });
+      fireEvent.change(customInput, { target: { value: '30' } });
+      expect(screen.getByTestId('custom-cap-minutes').textContent).toBe('≈ 200 min');
+
+      fireEvent.change(customInput, { target: { value: '3' } });
 
       expect(
-        screen.getByText(/Cap can't be lower than the \$12\.45 already used this cycle/i)
+        screen.getByText(/Cap can't be lower than the \$4\.20 already used this cycle/i)
       ).toBeTruthy();
       const saveBtn = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
       expect(saveBtn.disabled).toBe(true);
@@ -225,7 +314,7 @@ describe('Bee usage meter & spending window', () => {
       await waitFor(async () => {
         const refreshed = await beeUsageService.getUsage();
         expect(refreshed.extra.availableMinutes).toBe(500);
-        expect(refreshed.status).toBe('on_pace');
+        expect(refreshed.status).toBe('using_extra');
       });
     });
   });
