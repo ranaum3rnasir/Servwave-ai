@@ -7,6 +7,8 @@ import {
   type BeeOpportunityByAgent,
 } from '@/lib/api/bee';
 import { BeeDateRangeChip } from './BeeDateRangeChip';
+import { InfoTip } from './InfoTip';
+import { CHART_INFO } from './chartInfo';
 
 interface BeeOpportunitiesByAgentCardProps {
   data?: BeeOpportunityByAgent[];
@@ -210,8 +212,8 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
 
     const cx = 290;
     const cy = 170;
-    const innerR = 68;
-    const outerR = 108;
+    const innerR = 82;
+    const outerR = 132;
     let cursor = -Math.PI / 2;
 
     const rawSlices = condensed.map((item, idx) => {
@@ -223,8 +225,8 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
       const color = SLICE_PALETTE[idx % SLICE_PALETTE.length]!;
       const ax = cx + ((innerR + outerR) / 2) * Math.cos(midRad);
       const ay = cy + ((innerR + outerR) / 2) * Math.sin(midRad);
-      const bx = cx + 130 * Math.cos(midRad);
-      const by = cy + 130 * Math.sin(midRad);
+      const bx = cx + 150 * Math.cos(midRad);
+      const by = cy + 150 * Math.sin(midRad);
       const side: 'left' | 'right' = Math.cos(midRad) >= -0.05 ? 'right' : 'left';
       return {
         ...item,
@@ -281,9 +283,12 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
   return (
     <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm h-[380px] flex flex-col justify-between">
       <div className="flex items-center justify-between gap-2 mb-2">
-        <Heading level={3} scale="sm" className="font-bold text-text-primary">
-          Opportunities by agent
-        </Heading>
+        <div className="flex items-center gap-1.5">
+          <Heading level={3} scale="sm" className="font-bold text-text-primary">
+            Opportunities by agent
+          </Heading>
+          <InfoTip {...CHART_INFO.opportunitiesByAgent} />
+        </div>
         <BeeDateRangeChip value={activeRange} onChange={handleRangeChange} />
       </div>
 
@@ -296,40 +301,57 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
           No warranty or new job opportunities recorded in this range.
         </div>
       ) : (
-        <div className="relative w-full flex-1 min-h-0 flex flex-col items-center justify-center">
-          <svg viewBox="0 0 580 340" className="w-full max-w-[480px] max-h-[260px] h-auto overflow-visible">
+        <div className="relative w-full flex-1 min-h-0 flex flex-col items-center justify-center animate-in fade-in-0 zoom-in-95 duration-200">
+          <svg viewBox="0 0 580 340" className="w-full max-w-[560px] max-h-[300px] h-auto overflow-visible">
 
-            {/* Donut Slices */}
+            {/* Donut Slices (visual layer: pointerEvents="none" so scale animation never shifts the hit area) */}
             {slices.map((s) => {
               const isDimmed = activeId !== null && activeId !== s.agentId;
+              const isActive = activeId === s.agentId;
               return (
                 <path
                   key={s.agentId}
                   d={s.path}
                   fill={s.color}
-                  className="stroke-white dark:stroke-slate-900 cursor-pointer transition-opacity duration-150"
+                  pointerEvents="none"
+                  className="stroke-white dark:stroke-slate-900 transition-all duration-200 ease-out"
                   strokeWidth={2.5}
-                  opacity={isDimmed ? 0.45 : 1}
-                  onMouseEnter={() => setHoveredId(s.agentId)}
-                  onMouseLeave={() => setHoveredId(null)}
-                  onClick={() => togglePin(s.agentId)}
+                  opacity={isDimmed ? 0.4 : 1}
+                  style={{
+                    transform: isActive ? 'scale(1.03)' : 'scale(1)',
+                    transformOrigin: '290px 170px',
+                    outline: 'none',
+                  }}
                 />
               );
             })}
 
+            {/* Unscaled hit targets so hover never flickers near slice edges */}
+            {slices.map((s) => (
+              <path
+                key={`hit-${s.agentId}`}
+                d={s.path}
+                fill="transparent"
+                stroke="transparent"
+                strokeWidth={6}
+                className="cursor-pointer"
+                style={{ outline: 'none' }}
+                onMouseEnter={() => setHoveredId(s.agentId)}
+                onMouseLeave={() => setHoveredId((prev) => (prev === s.agentId ? null : prev))}
+                onClick={() => togglePin(s.agentId)}
+              />
+            ))}
+
             {/* Callout leader lines + square anchors + agent badges */}
             {slices.map((s) => {
-              const endX = s.side === 'right' ? 448 : 132;
-              const elbowX = s.side === 'right' ? Math.max(s.bx, 412) : Math.min(s.bx, 168);
+              const endX = s.side === 'right' ? 458 : 122;
+              const elbowX = s.side === 'right' ? Math.max(s.bx, 424) : Math.min(s.bx, 156);
               const isDimmed = activeId !== null && activeId !== s.agentId;
               return (
                 <g
                   key={`callout-${s.agentId}`}
-                  opacity={isDimmed ? 0.45 : 1}
-                  className="cursor-pointer transition-opacity duration-150"
-                  onMouseEnter={() => setHoveredId(s.agentId)}
-                  onMouseLeave={() => setHoveredId(null)}
-                  onClick={() => togglePin(s.agentId)}
+                  opacity={isDimmed ? 0.4 : 1}
+                  className="transition-opacity duration-200 ease-out"
                 >
                   <polyline
                     points={`${s.ax},${s.ay} ${elbowX},${s.labelY} ${endX},${s.labelY}`}
@@ -337,6 +359,7 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
                     stroke="currentColor"
                     className="text-slate-700 dark:text-slate-300"
                     strokeWidth={1.25}
+                    pointerEvents="none"
                   />
                   <rect
                     x={s.ax - 2.5}
@@ -345,6 +368,7 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
                     height={5}
                     fill="currentColor"
                     className="text-slate-900 dark:text-slate-100"
+                    pointerEvents="none"
                   />
 
                   <foreignObject
@@ -352,6 +376,10 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
                     y={s.labelY - 22}
                     width={118}
                     height={64}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(s.agentId)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => togglePin(s.agentId)}
                   >
                     <div
                       className={`flex flex-col ${
@@ -381,7 +409,7 @@ export const BeeOpportunitiesByAgentCard: React.FC<BeeOpportunitiesByAgentCardPr
           </svg>
 
           {pinnedSlice ? (
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-surface-light px-3 py-2 text-xs text-text-primary shadow-sm">
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-surface-light px-3 py-2 text-xs text-text-primary shadow-sm animate-in fade-in-0 zoom-in-95 duration-150">
               <span className="inline-flex items-center gap-1.5 font-semibold">
                 <span
                   className="size-2.5 rounded-full shrink-0"

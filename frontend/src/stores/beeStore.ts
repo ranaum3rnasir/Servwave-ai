@@ -57,7 +57,7 @@ interface BeeState {
   queueItems: BeeQueueItem[];
   skippedItems: BeeQueueItem[];
   archivedItems: BeeQueueItem[];
-  loadQueue: () => Promise<void>;
+  loadQueue: (filters?: { expiresFrom?: string; expiresTo?: string; callStatus?: string }) => Promise<void>;
   callNow: (queueItemId: string) => Promise<void>;
   skipQueueItem: (queueItemId: string, reason?: string) => Promise<void>;
   rescheduleQueueItem: (queueItemId: string, scheduledFor: string) => Promise<void>;
@@ -108,6 +108,8 @@ interface BeeState {
   updateSettings: (data: Partial<BeeSettingsItem>) => Promise<void>;
 }
 
+let latestMetricsSeq = 0;
+
 export const useBeeStore = create<BeeState>()(
   persist(
     (set, get) => ({
@@ -129,10 +131,14 @@ export const useBeeStore = create<BeeState>()(
       },
       setHomeAgentFilter: (agent: string) => set({ homeAgentFilter: agent }),
       loadMetrics: async (range?: string) => {
+        const targetRange = range || get().homeDateRange;
+        const reqSeq = ++latestMetricsSeq;
         try {
           if (!get().metrics) set({ isLoading: true, error: null });
-          const targetRange = range || get().homeDateRange;
           const data = await beeApi.getMetrics(targetRange);
+          if (reqSeq !== latestMetricsSeq || get().homeDateRange !== targetRange) {
+            return;
+          }
           set({ metrics: data, isLoading: false, error: null });
         } catch (err: any) {
           const errMsg =
@@ -246,10 +252,18 @@ export const useBeeStore = create<BeeState>()(
   queueItems: [],
   skippedItems: [],
   archivedItems: [],
-  loadQueue: async () => {
+  loadQueue: async (filters) => {
     try {
       if (get().queueItems.length === 0 && get().skippedItems.length === 0 && get().archivedItems.length === 0) {
         set({ isLoading: true, error: null });
+      }
+      if (filters && (filters.expiresFrom || filters.expiresTo || filters.callStatus)) {
+        const res = await beeApi.getQueue('all', filters);
+        set({
+          queueItems: res.items,
+          isLoading: false,
+        });
+        return;
       }
       const [scheduledRes, skippedRes, archivedRes] = await Promise.all([
         beeApi.getQueue('scheduled'),

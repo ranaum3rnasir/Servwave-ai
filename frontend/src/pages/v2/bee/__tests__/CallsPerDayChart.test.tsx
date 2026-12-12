@@ -99,17 +99,30 @@ describe('CallsPerDayChart', () => {
     expect(screen.getByTestId('legend-chip-no_contact').getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('switches between Grouped and All outcomes modes', () => {
+  it('switches between Grouped and All outcomes modes and updates legend chips', () => {
     render(<CallsPerDayChart data={SAMPLE_ROWS} />);
 
     const groupedBtn = screen.getByRole('button', { name: 'Grouped' });
     const allBtn = screen.getByRole('button', { name: 'All outcomes' });
     expect(groupedBtn.getAttribute('aria-pressed')).toBe('true');
     expect(allBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('legend-chip-converted')).toBeTruthy();
 
     fireEvent.click(allBtn);
     expect(allBtn.getAttribute('aria-pressed')).toBe('true');
     expect(groupedBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Legend now shows detailed outcomes with counts instead of the 4 groups
+    expect(screen.queryByTestId('legend-chip-converted')).toBeNull();
+    expect(screen.getByTestId('legend-chip-tag-Warranty plan').textContent).toContain(
+      'Warranty plan3'
+    );
+    expect(screen.getByTestId('legend-chip-tag-Needs a human').textContent).toContain(
+      'Needs a human2'
+    );
+    expect(screen.getByTestId('legend-chip-tag-No answer / Machine').textContent).toContain(
+      'No answer / Machine3'
+    );
   });
 
   it('has all 4 outcome groups and 10 tags configured in bottom-to-top order', () => {

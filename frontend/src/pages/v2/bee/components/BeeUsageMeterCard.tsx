@@ -13,6 +13,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import { InfoTip } from './InfoTip';
+import { CHART_INFO } from './chartInfo';
 
 interface BeeUsageMeterCardProps {
   usage?: BeeUsage;
@@ -124,9 +126,12 @@ export const BeeUsageMeterCard: React.FC<BeeUsageMeterCardProps> = ({
     >
       {/* Header row */}
       <div className="flex items-center justify-between gap-2">
-        <h3 id="bee-usage-meter-title" className="m-0 text-[15px] font-semibold text-text-primary">
-          {BEE_USAGE_COPY.cardTitle}
-        </h3>
+        <div className="flex items-center gap-1.5">
+          <h3 id="bee-usage-meter-title" className="m-0 text-[15px] font-semibold text-text-primary">
+            {BEE_USAGE_COPY.cardTitle}
+          </h3>
+          <InfoTip {...CHART_INFO.beeUsage} />
+        </div>
         <span
           className={cn(
             'inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap',

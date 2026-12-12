@@ -22,6 +22,14 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --quad-star: #0E9F6E;
+  --quad-warm: #F59E0B;
+  --quad-cold: #3B82F6;
+  --quad-depri: #E5484D;
+  --quad-neutral: #94A3B8;
+}
+
 html, body, #root {
   height: 100%;
   margin: 0;

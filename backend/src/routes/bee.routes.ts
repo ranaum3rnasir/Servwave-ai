@@ -59,6 +59,8 @@ router.get('/status', ctrl.getBeeStatus);
 router.get('/activation-preview', requireBeeAdmin, ctrl.getBeeActivationPreview);
 router.put('/status', requireBeeAdmin, validate(ctrl.setBeeActiveSchema), ctrl.setBeeActive);
 router.get('/metrics', ctrl.getBeeMetrics);
+router.post('/needs-human/:id/resolve', ctrl.resolveNeedsHumanCall);
+router.get('/expiring-warranties', ctrl.getExpiringWarranties);
 router.post('/toggle-status', requireBeeAdmin, validate(ctrl.toggleStatusSchema), ctrl.toggleBeeStatus);
 
 // 2. Call Logs

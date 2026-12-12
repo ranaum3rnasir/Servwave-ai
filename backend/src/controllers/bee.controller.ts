@@ -13,13 +13,25 @@ import { BeeVoiceAdapter, BEE_MASTER_PROMPT_TEMPLATE } from '../services/bee/bee
 export async function getBeeMetrics(req: Request, res: Response) {
   const user = req.user!;
   const range = (req.query.range as string) || '7d';
+  const tz = typeof req.query.tz === 'string' && req.query.tz.trim() ? req.query.tz.trim() : undefined;
   try {
     await BeeService.seedDemoDataIfEmpty(user.organization_id);
-    const metrics = await BeeService.getMetrics(user.organization_id, range);
+    const metrics = await BeeService.getMetrics(user.organization_id, range, tz);
     res.json({ ok: true, ...metrics });
   } catch (err: any) {
     logger.error('Failed to get Bee metrics:', err);
     res.status(500).json({ error: 'Failed to retrieve Bee agent metrics' });
+  }
+}
+
+export async function getExpiringWarranties(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const data = await BeeService.getExpiringWarranties(user.organization_id, new Date());
+    res.json({ ok: true, ...data });
+  } catch (err: any) {
+    logger.error('Failed to get expiring warranties:', err);
+    res.status(500).json({ error: 'Failed to retrieve expiring warranties' });
   }
 }
 
@@ -510,14 +522,16 @@ export async function getBeeCallLogs(req: Request, res: Response) {
         ? `#${jobId.slice(0, 8)}`
         : '—';
 
-      const dummyJobType =
-        (r.jev_metadata as any)?.dummyGraphTest && (r.jev_metadata as any)?.jobTypeRef
-          ? String((r.jev_metadata as any).jobTypeRef)
-          : null;
+      const meta = (r.jev_metadata as any) || {};
+      const metaJobType =
+        (typeof meta.jobTypeRef === 'string' && meta.jobTypeRef.trim()) ||
+        (typeof meta.job_type === 'string' && meta.job_type.trim()) ||
+        null;
 
       const jobDesc = isTestCall
         ? 'Test Call'
-        : dummyJobType ||
+        : metaJobType ||
+          r.queue_item?.job_type ||
           matchedJob?.job_type ||
           matchedJob?.estimate?.job_type ||
           matchedJob?.lead?.job_type ||
@@ -953,8 +967,19 @@ export async function linkBeeCallTask(req: Request, res: Response) {
 export async function getBeeQueue(req: Request, res: Response) {
   const user = req.user!;
   const status = (req.query.status as string) || 'scheduled';
+  const expiresFrom = typeof req.query.expiresFrom === 'string' && req.query.expiresFrom.trim() ? req.query.expiresFrom.trim() : undefined;
+  const expiresTo = typeof req.query.expiresTo === 'string' && req.query.expiresTo.trim() ? req.query.expiresTo.trim() : undefined;
+  const callStatus = typeof req.query.callStatus === 'string' && req.query.callStatus.trim() ? req.query.callStatus.trim() : undefined;
 
   try {
+    if (expiresFrom || expiresTo || callStatus) {
+      const items = await BeeService.getExpiringQueueItems(user.organization_id, {
+        expiresFrom,
+        expiresTo,
+        callStatus,
+      });
+      return res.json({ ok: true, items });
+    }
     const statusWhere =
       status === 'all'
         ? {}
@@ -2422,4 +2447,23 @@ export async function releaseBeePhoneNumber(req: Request, res: Response) {
     res.status(500).json({ ok: false, error: err?.message || 'Failed to release phone number' });
   }
 }
+
+export async function resolveNeedsHumanCall(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ ok: false, error: 'Call log ID is required' });
+    }
+    const resolved = await BeeService.resolveNeedsHumanCall(user.organization_id, id, user.id);
+    if (!resolved) {
+      return res.status(404).json({ ok: false, error: 'Needs a human item not found' });
+    }
+    res.json({ ok: true, resolved: true });
+  } catch (err: any) {
+    logger.error('Failed to resolve needs-human item:', err);
+    res.status(500).json({ ok: false, error: err?.message || 'Failed to resolve needs-human item' });
+  }
+}
+
 

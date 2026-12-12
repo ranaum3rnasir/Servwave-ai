@@ -18,6 +18,17 @@ import {
   formatScheduledTimeInCustomerTimezone,
 } from './timezoneService';
 import { activeListNames } from '../../lib/org-list-rows';
+import {
+  addWarrantyTermToYmd,
+  calculateExpiringWarranties,
+  classifyQueueCallStatus,
+  computeJobValueCents,
+  getCalendarDateInTz,
+  resolveWarrantyAnchorDate,
+  resolveWarrantyStartsOn,
+  resolveWarrantyTermForJob,
+  type ExpiringWarrantyQueueInput,
+} from './expiringWarranties';
 import { AgentFlow, RETURN } from './agentFlow';
 import {
   JevCallClassifier,
@@ -44,6 +55,7 @@ export interface JobTypeResponsiveness {
   answeredCalls: number;
   interestRate: number;
   lowSample: boolean;
+  outcomes?: Record<string, number>;
 }
 
 function toDeterministicUuid(str: string, orgId: string): string {
@@ -130,7 +142,7 @@ export class BeeService {
   /**
    * Returns complete metrics dashboard for Home tab based strictly on real database records
    */
-  static async getMetrics(orgId: string, range: string = '7d') {
+  static async getMetrics(orgId: string, range: string = '7d', userTz?: string) {
     const [settings, totalCallsCount, answeredCallsCount, queueCount, activeAgentsCount] =
       await Promise.all([
         prisma.beeSetting.findUnique({ where: { organization_id: orgId } }),
@@ -173,12 +185,12 @@ export class BeeService {
           lead: { select: { job_type: true } },
         },
         orderBy: { created_at: 'desc' },
-        take: 100,
+        take: 1000,
       }),
       prisma.beeWarrantyRecord.findMany({
         where: { organization_id: orgId },
         orderBy: { warranty_end_date: 'asc' },
-        take: 100,
+        take: 1000,
       }),
       prisma.beeVoiceAgent.findMany({
         where: { organization_id: orgId },
@@ -345,8 +357,12 @@ export class BeeService {
       };
     });
 
-    // Filter "Needs Human" calls from real database records
-    const needsHumanCalls = allCalls.filter((c) => {
+    // Filter "Needs Human" calls from real database records, excluding items already resolved
+    // by a completed system phone call, manual call log, or manual confirmation.
+    const candidateNeedsHumanCalls = allCalls.filter((c) => {
+      const meta = (c.jev_metadata && typeof c.jev_metadata === 'object' ? c.jev_metadata : null) as Record<string, unknown> | null;
+      if (meta?.needsHumanResolvedAt) return false;
+
       const o = (c.outcome || '').toLowerCase();
       return (
         c.needs_human_alert ||
@@ -359,6 +375,66 @@ export class BeeService {
       );
     });
 
+    const normalizePhoneDigits = (raw: string | null | undefined): string => {
+      const digits = (raw || '').replace(/\D/g, '');
+      return digits.length > 10 ? digits.slice(-10) : digits;
+    };
+
+    let completedOutboundSessions: Array<{ customer_id: string | null; to_number: string; started_at: Date }> = [];
+    let manualOutboundCalls: Array<{ customer_id: string | null; occurred_at: Date }> = [];
+
+    if (candidateNeedsHumanCalls.length > 0) {
+      const minCalledAt = candidateNeedsHumanCalls.reduce(
+        (min, c) => (c.called_at < min ? c.called_at : min),
+        candidateNeedsHumanCalls[0].called_at
+      );
+      const candidateCustomerIds = Array.from(
+        new Set(candidateNeedsHumanCalls.map((c) => c.customer_id).filter(Boolean))
+      );
+
+      [completedOutboundSessions, manualOutboundCalls] = await Promise.all([
+        prisma.callSession.findMany({
+          where: {
+            organization_id: orgId,
+            direction: { in: ['out', 'outbound'] },
+            status: 'completed',
+            started_at: { gte: minCalledAt },
+          },
+          select: { customer_id: true, to_number: true, started_at: true },
+        }),
+        candidateCustomerIds.length > 0
+          ? prisma.manualCommunicationLog.findMany({
+              where: {
+                organization_id: orgId,
+                channel: 'CALL',
+                direction: 'OUT',
+                occurred_at: { gte: minCalledAt },
+                customer_id: { in: candidateCustomerIds },
+              },
+              select: { customer_id: true, occurred_at: true },
+            })
+          : Promise.resolve([]),
+      ]);
+    }
+
+    const needsHumanCalls = candidateNeedsHumanCalls.filter((c) => {
+      const targetDigits = normalizePhoneDigits(c.customer_phone);
+      const hasCompletedSystemCall = completedOutboundSessions.some((s) => {
+        if (s.started_at < c.called_at) return false;
+        if (s.customer_id && s.customer_id === c.customer_id) return true;
+        if (targetDigits) {
+          return normalizePhoneDigits(s.to_number) === targetDigits;
+        }
+        return false;
+      });
+      if (hasCompletedSystemCall) return false;
+
+      const hasManualCall = manualOutboundCalls.some(
+        (m) => m.customer_id === c.customer_id && m.occurred_at >= c.called_at
+      );
+      return !hasManualCall;
+    });
+
     const needsHuman = needsHumanCalls.slice(0, 10).map((c) => {
       const o = (c.outcome || '').toLowerCase();
       let tag = 'Need Human';
@@ -367,6 +443,7 @@ export class BeeService {
 
       return {
         id: c.id,
+        customerId: c.customer_id,
         customerName: c.customer_name,
         customerPhone: c.customer_phone,
         tag,
@@ -377,22 +454,79 @@ export class BeeService {
       };
     });
 
-    // Calculate real calls per day breakdown
+    // Resolve user timezone (from client) or org timezone for all graph date/time bucketing
+    const orgTz = settings?.timezone || 'America/New_York';
+    let effectiveTz = orgTz;
+    if (userTz) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: userTz }).format(now);
+        effectiveTz = userTz;
+      } catch {
+        effectiveTz = orgTz;
+      }
+    }
+
+    const ymdFormatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: effectiveTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const wallPartsFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: effectiveTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const dayLabelFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: effectiveTz,
+      month: 'short',
+      day: 'numeric',
+    });
+
+    const getYmdInTz = (date: Date): string => ymdFormatter.format(date);
+    const shiftYmd = (ymd: string, deltaDays: number): string => {
+      const [y, m, d] = ymd.split('-').map(Number);
+      const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
+      return dt.toISOString().slice(0, 10);
+    };
+    const tzWallToUtc = (ymd: string, endOfDay: boolean): Date => {
+      const [y, m, d] = ymd.split('-').map(Number);
+      const targetUtc = Date.UTC(
+        y!,
+        m! - 1,
+        d!,
+        endOfDay ? 23 : 0,
+        endOfDay ? 59 : 0,
+        endOfDay ? 59 : 0,
+        endOfDay ? 999 : 0
+      );
+      const parts = wallPartsFormatter.formatToParts(new Date(targetUtc));
+      const p = (type: string) => Number(parts.find((x) => x.type === type)?.value ?? 0);
+      const hr = p('hour') === 24 ? 0 : p('hour');
+      const formattedAsUtc = Date.UTC(p('year'), p('month') - 1, p('day'), hr, p('minute'), p('second'), endOfDay ? 999 : 0);
+      return new Date(targetUtc - (formattedAsUtc - targetUtc));
+    };
+
+    // Calculate real calls per day breakdown in user's timezone
     let daysCount = 7;
-    let rangeEnd = new Date(now);
-    rangeEnd.setHours(23, 59, 59, 999);
+    let endYmd = getYmdInTz(now);
     if (range === 'today') {
       daysCount = 1;
     } else if (range === 'yesterday') {
-      rangeEnd.setDate(rangeEnd.getDate() - 1);
+      endYmd = shiftYmd(endYmd, -1);
       daysCount = 1;
     } else if (range?.startsWith('custom:')) {
       const [, startStr, endStr] = range.split(':');
-      const s = startStr ? new Date(`${startStr}T00:00:00`) : null;
-      const e = endStr ? new Date(`${endStr}T23:59:59.999`) : null;
-      if (s && e && !Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s) {
-        rangeEnd = e;
-        daysCount = Math.min(365, Math.max(1, Math.round((e.getTime() - s.getTime()) / 86400000)));
+      if (startStr && endStr && /^\d{4}-\d{2}-\d{2}$/.test(startStr) && /^\d{4}-\d{2}-\d{2}$/.test(endStr) && endStr >= startStr) {
+        endYmd = endStr;
+        const sMs = Date.parse(`${startStr}T00:00:00Z`);
+        const eMs = Date.parse(`${endStr}T00:00:00Z`);
+        daysCount = Math.min(365, Math.max(1, Math.round((eMs - sMs) / 86400000) + 1));
       }
     } else {
       const m = /^(\d+)d$/i.exec((range || '').trim());
@@ -400,14 +534,22 @@ export class BeeService {
         daysCount = Math.min(365, Math.max(1, Number(m[1])));
       }
     }
-    const rangeStart = new Date(rangeEnd);
-    rangeStart.setHours(0, 0, 0, 0);
-    rangeStart.setDate(rangeStart.getDate() - (daysCount - 1));
+    const startYmd = shiftYmd(endYmd, -(daysCount - 1));
+    const rangeStart = tzWallToUtc(startYmd, false);
+    const rangeEnd = tzWallToUtc(endYmd, true);
 
     const rangedCalls = allCalls.filter((c) => {
       const t = new Date(c.called_at).getTime();
       return t >= rangeStart.getTime() && t <= rangeEnd.getTime();
     });
+
+    const callsByYmd = new Map<string, typeof rangedCalls>();
+    for (const c of rangedCalls) {
+      const ymd = getYmdInTz(new Date(c.called_at));
+      const list = callsByYmd.get(ymd) ?? [];
+      list.push(c);
+      callsByYmd.set(ymd, list);
+    }
 
     const callsPerDay: Array<{
       date: string;
@@ -415,15 +557,13 @@ export class BeeService {
       total: number;
       outcomes: Record<string, number>;
     }> = [];
+    const dayYmds: string[] = [];
 
     for (let i = daysCount - 1; i >= 0; i--) {
-      const d = new Date(rangeEnd);
-      d.setDate(d.getDate() - i);
-      const dayLabel = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const dayCalls = rangedCalls.filter((c) => {
-        const cd = new Date(c.called_at);
-        return cd.getFullYear() === d.getFullYear() && cd.getMonth() === d.getMonth() && cd.getDate() === d.getDate();
-      });
+      const ymd = shiftYmd(endYmd, -i);
+      dayYmds.push(ymd);
+      const dayLabel = dayLabelFormatter.format(tzWallToUtc(ymd, false));
+      const dayCalls = callsByYmd.get(ymd) ?? [];
 
       const outcomes: Record<string, number> = {
         'Warranty plan': 0,
@@ -466,9 +606,10 @@ export class BeeService {
     const reachRate = totalCalls > 0 ? Math.round((reached / totalCalls) * 100) : 0;
 
     // Previous equal-length period for KPI delta comparison
-    const prevEnd = new Date(rangeStart.getTime() - 1);
-    const prevStart = new Date(rangeStart);
-    prevStart.setDate(prevStart.getDate() - daysCount);
+    const prevEndYmd = shiftYmd(startYmd, -1);
+    const prevStartYmd = shiftYmd(prevEndYmd, -(daysCount - 1));
+    const prevStart = tzWallToUtc(prevStartYmd, false);
+    const prevEnd = tzWallToUtc(prevEndYmd, true);
     const prevCalls = allCalls.filter((c) => {
       const t = new Date(c.called_at).getTime();
       return t >= prevStart.getTime() && t <= prevEnd.getTime();
@@ -477,10 +618,25 @@ export class BeeService {
     const prevReached = prevCalls.filter((c) => Boolean(c.is_answered)).length;
     let prevWarrantyLeadsCount = 0;
     let prevNewWorkLeadsCount = 0;
+    let prevNonConvertedCalls = 0;
     for (const c of prevCalls) {
       const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
       if (parsed.tags.includes('INTERESTED_WARRANTY')) prevWarrantyLeadsCount++;
       if (parsed.tags.includes('INTERESTED_NEW_WORK')) prevNewWorkLeadsCount++;
+      if (
+        !parsed.tags.includes('INTERESTED_WARRANTY') &&
+        !parsed.tags.includes('INTERESTED_NEW_WORK') &&
+        !parsed.tags.includes('COMPLAINT') &&
+        !parsed.tags.includes('HANDOFF_HUMAN') &&
+        !c.needs_human_alert &&
+        (parsed.tags.includes('CALLBACK_REQUESTED') ||
+          parsed.tags.includes('ALREADY_COVERED') ||
+          parsed.tags.includes('NOT_INTERESTED') ||
+          parsed.tags.includes('DNC_REQUESTED') ||
+          parsed.tags.includes('WRONG_NUMBER'))
+      ) {
+        prevNonConvertedCalls++;
+      }
     }
     const prevTaskIds = Array.from(
       new Set(prevCalls.map((c) => c.task_id).filter((id): id is string => Boolean(id)))
@@ -663,7 +819,7 @@ export class BeeService {
         job_id: jobId,
         job_number: jobNum,
         job_type: jobType,
-        t: new Date(c.called_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+        t: new Date(c.called_at).toLocaleDateString('en-US', { timeZone: effectiveTz, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
         c: c.customer_name,
         p: formatPhoneDisplay(c.customer_phone),
         j: jobNum,
@@ -686,25 +842,16 @@ export class BeeService {
     });
 
     // Business-owner analytics payload (connected to live DB records)
-    const orgTz = settings?.timezone || 'America/New_York';
     const tzFormatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: orgTz,
+      timeZone: effectiveTz,
       weekday: 'short',
       hour: 'numeric',
       hour12: false,
     });
 
     const valueVsCostByDay = callsPerDay.map((day, idx) => {
-      const d = new Date(rangeEnd);
-      d.setDate(d.getDate() - (callsPerDay.length - 1 - idx));
-      const dayCalls = rangedCalls.filter((c) => {
-        const cd = new Date(c.called_at);
-        return (
-          cd.getFullYear() === d.getFullYear() &&
-          cd.getMonth() === d.getMonth() &&
-          cd.getDate() === d.getDate()
-        );
-      });
+      const ymd = dayYmds[idx]!;
+      const dayCalls = callsByYmd.get(ymd) ?? [];
       let pipelineValue = 0;
       let callCost = 0;
       for (const c of dayCalls) {
@@ -738,8 +885,8 @@ export class BeeService {
       noConnect: 0,
       closed: 0,
     };
-    const declineCounts = {
-      'Already has coverage': 0,
+    const declineCounts: Record<string, number> = {
+      'Has other coverage': 0,
       'Not interested': 0,
       'Callback later': 0,
       'Do not call': 0,
@@ -747,7 +894,6 @@ export class BeeService {
     };
 
     const heatmapMap = new Map<string, { dialed: number; reached: number }>();
-    const jobTypeMap = new Map<string, { dialed: number; reached: number; opportunities: number }>();
 
     for (const c of rangedCalls) {
       const parsed = this.parseOutcomeTags(c.outcome, null, c.needs_human_alert);
@@ -770,11 +916,19 @@ export class BeeService {
       else if (isNoConnect) outcomeBuckets.noConnect++;
       else outcomeBuckets.closed++;
 
-      if (parsed.tags.includes('ALREADY_COVERED')) declineCounts['Already has coverage']++;
-      if (parsed.tags.includes('NOT_INTERESTED')) declineCounts['Not interested']++;
-      if (parsed.tags.includes('CALLBACK_REQUESTED')) declineCounts['Callback later']++;
-      if (parsed.tags.includes('DNC_REQUESTED')) declineCounts['Do not call']++;
-      if (parsed.tags.includes('WRONG_NUMBER')) declineCounts['Wrong number']++;
+      if (
+        !parsed.tags.includes('INTERESTED_WARRANTY') &&
+        !parsed.tags.includes('INTERESTED_NEW_WORK') &&
+        !parsed.tags.includes('COMPLAINT') &&
+        !parsed.tags.includes('HANDOFF_HUMAN') &&
+        !c.needs_human_alert
+      ) {
+        if (parsed.tags.includes('CALLBACK_REQUESTED')) declineCounts['Callback later']++;
+        else if (parsed.tags.includes('ALREADY_COVERED')) declineCounts['Has other coverage']++;
+        else if (parsed.tags.includes('NOT_INTERESTED')) declineCounts['Not interested']++;
+        else if (parsed.tags.includes('DNC_REQUESTED')) declineCounts['Do not call']++;
+        else if (parsed.tags.includes('WRONG_NUMBER')) declineCounts['Wrong number']++;
+      }
 
       const isTechnicalFailure =
         parsed.tags.includes('FAILED') ||
@@ -802,27 +956,6 @@ export class BeeService {
         if (wasReached) hEntry.reached++;
         heatmapMap.set(hKey, hEntry);
       }
-
-      const matchedWarranty =
-        c.queue_item?.warranty_record || warrantyRecords.find((w) => w.customer_id === c.customer_id);
-      const matchedJob =
-        (matchedWarranty?.job_id ? orgJobs.find((j) => j.id === matchedWarranty.job_id) : undefined) ||
-        (c.customer_id ? orgJobs.find((j) => j.customer_id === c.customer_id) : undefined);
-      const dummyJobType =
-        (c.jev_metadata as any)?.dummyGraphTest && (c.jev_metadata as any)?.jobTypeRef
-          ? String((c.jev_metadata as any).jobTypeRef)
-          : null;
-      const jt =
-        dummyJobType ||
-        matchedJob?.job_type ||
-        matchedJob?.estimate?.job_type ||
-        matchedJob?.lead?.job_type ||
-        'General Service';
-      const jtEntry = jobTypeMap.get(jt) || { dialed: 0, reached: 0, opportunities: 0 };
-      jtEntry.dialed++;
-      if (wasReached) jtEntry.reached++;
-      if (isOpp) jtEntry.opportunities++;
-      jobTypeMap.set(jt, jtEntry);
     }
 
     const oppByAgentMap = new Map<
@@ -890,18 +1023,6 @@ export class BeeService {
       }))
       .sort((a, b) => b.count - a.count);
 
-    const performanceByJobType = Array.from(jobTypeMap.entries())
-      .map(([name, stat]) => ({
-        name,
-        dialed: stat.dialed,
-        reached: stat.reached,
-        opportunities: stat.opportunities,
-        reachRate: stat.dialed > 0 ? Math.round((stat.reached / stat.dialed) * 100) : 0,
-        opportunityRate: stat.reached > 0 ? Math.round((stat.opportunities / stat.reached) * 100) : 0,
-      }))
-      .sort((a, b) => b.dialed - a.dialed)
-      .slice(0, 6);
-
     const exp30 = warrantyRecords.filter((w) => {
       const diff = (new Date(w.warranty_end_date).getTime() - now.getTime()) / 86400000;
       return diff >= 0 && diff <= 30;
@@ -928,6 +1049,8 @@ export class BeeService {
     );
 
     return {
+      range: range || '7d',
+      periodDays: daysCount,
       isActive: settings?.is_active ?? false,
       callWindow: {
         start: settings?.call_window_start ?? '10:00',
@@ -985,8 +1108,12 @@ export class BeeService {
         outcomeBuckets,
         reachHeatmap,
         declineReasons,
-        performanceByJobType,
         expiringPipeline,
+        nonConversionSummary: {
+          prevNonConverted: prevNonConvertedCalls,
+          prevTotalCalls,
+          periodDays: daysCount,
+        },
       },
       jobTypeResponsiveness,
       opportunitiesByAgent,
@@ -1005,6 +1132,284 @@ export class BeeService {
     };
   }
 
+  static async getExpiringWarranties(orgId: string, now: Date = new Date()) {
+    const [setting, jobs, warrantyRecords] = await Promise.all([
+      prisma.beeSetting.findUnique({
+        where: { organization_id: orgId },
+        select: {
+          timezone: true,
+          setup_config: true,
+          job_type_warranties: true,
+        },
+      }),
+      prisma.job.findMany({
+        where: {
+          organization_id: orgId,
+          status: { not: 'CANCELLED' },
+          cancelled_at: null,
+        },
+        select: {
+          id: true,
+          job_type: true,
+          status: true,
+          completed_at: true,
+          closed_at: true,
+          cancelled_at: true,
+          tax_rate: true,
+          discount_amount: true,
+          scopes: true,
+          customer: { select: { tax_exempt: true } },
+          job_line_items: {
+            select: { quantity: true, unit_price: true, is_taxable: true },
+          },
+          invoices: {
+            select: {
+              total_amount: true,
+              voided_at: true,
+              status: true,
+              sent_at: true,
+              paid_at: true,
+              created_at: true,
+            },
+          },
+          estimate: {
+            select: { total_amount: true },
+          },
+        },
+      }),
+      prisma.beeWarrantyRecord.findMany({
+        where: { organization_id: orgId },
+        select: {
+          job_id: true,
+          queue_items: {
+            orderBy: { created_at: 'desc' },
+            select: {
+              id: true,
+              status: true,
+              call_logs: {
+                orderBy: { called_at: 'desc' },
+                select: {
+                  outcome: true,
+                  needs_human_alert: true,
+                  called_at: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const queueByJobId = new Map<string, ExpiringWarrantyQueueInput>();
+    for (const rec of warrantyRecords) {
+      if (!rec.job_id || queueByJobId.has(rec.job_id)) continue;
+      const latestQueue = rec.queue_items[0];
+      if (latestQueue) {
+        queueByJobId.set(rec.job_id, latestQueue);
+      }
+    }
+
+    const timeZone = setting?.timezone || 'America/New_York';
+    return calculateExpiringWarranties({
+      now,
+      timeZone,
+      setting: setting
+        ? {
+            timezone: setting.timezone,
+            setup_config: setting.setup_config as Record<string, any> | null,
+            job_type_warranties: setting.job_type_warranties,
+          }
+        : null,
+      jobs,
+      queueByJobId,
+    });
+  }
+
+  static async getExpiringQueueItems(
+    orgId: string,
+    filters: { expiresFrom?: string; expiresTo?: string; callStatus?: string },
+    now: Date = new Date()
+  ) {
+    const [setting, jobs, warrantyRecords] = await Promise.all([
+      prisma.beeSetting.findUnique({
+        where: { organization_id: orgId },
+        select: {
+          timezone: true,
+          setup_config: true,
+          job_type_warranties: true,
+        },
+      }),
+      prisma.job.findMany({
+        where: {
+          organization_id: orgId,
+          status: { not: 'CANCELLED' },
+          cancelled_at: null,
+        },
+        select: {
+          id: true,
+          job_number: true,
+          job_type: true,
+          status: true,
+          completed_at: true,
+          closed_at: true,
+          cancelled_at: true,
+          tax_rate: true,
+          discount_amount: true,
+          scopes: true,
+          customer_id: true,
+          customer: {
+            select: {
+              id: true,
+              first_name: true,
+              last_name: true,
+              company_name: true,
+              phone: true,
+              tax_exempt: true,
+            },
+          },
+          job_line_items: {
+            select: { quantity: true, unit_price: true, is_taxable: true },
+          },
+          invoices: {
+            select: {
+              total_amount: true,
+              voided_at: true,
+              status: true,
+              sent_at: true,
+              paid_at: true,
+              created_at: true,
+            },
+          },
+          estimate: {
+            select: { total_amount: true },
+          },
+        },
+      }),
+      prisma.beeWarrantyRecord.findMany({
+        where: { organization_id: orgId },
+        include: {
+          queue_items: {
+            orderBy: { created_at: 'desc' },
+            include: {
+              call_logs: {
+                orderBy: { called_at: 'desc' },
+                select: {
+                  id: true,
+                  outcome: true,
+                  needs_human_alert: true,
+                  called_at: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const timeZone = setting?.timezone || 'America/New_York';
+    const settingInput = setting
+      ? {
+          timezone: setting.timezone,
+          setup_config: setting.setup_config as Record<string, any> | null,
+          job_type_warranties: setting.job_type_warranties,
+        }
+      : null;
+
+    const wrByJobId = new Map<string, (typeof warrantyRecords)[number]>();
+    for (const rec of warrantyRecords) {
+      if (rec.job_id && !wrByJobId.has(rec.job_id)) {
+        wrByJobId.set(rec.job_id, rec);
+      }
+    }
+
+    const items: any[] = [];
+    const warrantyStartsOn = resolveWarrantyStartsOn(settingInput?.setup_config);
+    for (const job of jobs) {
+      const term = resolveWarrantyTermForJob(job.job_type, settingInput);
+      if (!term) continue;
+
+      const anchorDate = resolveWarrantyAnchorDate(job, warrantyStartsOn);
+      if (!anchorDate) continue;
+
+      const anchorYmd = getCalendarDateInTz(anchorDate, timeZone);
+      const expirationDate = addWarrantyTermToYmd(anchorYmd, term);
+
+      if (filters.expiresFrom && expirationDate < filters.expiresFrom) continue;
+      if (filters.expiresTo && expirationDate > filters.expiresTo) continue;
+
+      const wr = wrByJobId.get(job.id);
+      const latestQueue = wr?.queue_items?.[0] ?? null;
+      const callStatus = classifyQueueCallStatus(latestQueue);
+      if (filters.callStatus && callStatus !== filters.callStatus) continue;
+
+      const { cents, missingValue } = computeJobValueCents(job);
+      const jobValue = cents / 100;
+
+      if (latestQueue) {
+        items.push({
+          ...latestQueue,
+          expiration_date: expirationDate,
+          call_status: callStatus,
+          job_value: jobValue,
+          missing_job_value: missingValue,
+          warranty_record: {
+            ...wr,
+            queue_items: undefined,
+            warranty_end_date: `${expirationDate}T00:00:00.000Z`,
+            job_type: job.job_type,
+          },
+          job_info: {
+            job_id: job.id,
+            job_number: job.job_number,
+            job_type: job.job_type,
+            status: job.status,
+            completed_at: job.completed_at,
+            total_amount: jobValue,
+          },
+        });
+      } else {
+        const customerDisplayName =
+          [job.customer?.first_name, job.customer?.last_name].filter(Boolean).join(' ').trim() ||
+          job.customer?.company_name ||
+          'Customer';
+        items.push({
+          id: `unqueued:${job.id}`,
+          organization_id: orgId,
+          warranty_record_id: wr?.id ?? null,
+          customer_id: job.customer_id,
+          customer_name: customerDisplayName,
+          customer_phone: job.customer?.phone || '',
+          agent_id: null,
+          status: 'unqueued',
+          attempt_count: 0,
+          scheduled_for: null,
+          warranty_started_on: 'Job Complete',
+          expiration_date: expirationDate,
+          call_status: callStatus,
+          job_value: jobValue,
+          missing_job_value: missingValue,
+          warranty_record: {
+            id: wr?.id ?? null,
+            job_id: job.id,
+            job_type: job.job_type,
+            warranty_end_date: `${expirationDate}T00:00:00.000Z`,
+          },
+          job_info: {
+            job_id: job.id,
+            job_number: job.job_number,
+            job_type: job.job_type,
+            status: job.status,
+            completed_at: job.completed_at,
+            total_amount: jobValue,
+          },
+        });
+      }
+    }
+
+    items.sort((a, b) => String(a.expiration_date).localeCompare(String(b.expiration_date)));
+    return items;
+  }
+
   static computeJobTypeResponsiveness(
     rangedCalls: Array<any>,
     orgJobs: Array<any> = [],
@@ -1014,10 +1419,14 @@ export class BeeService {
 
     const jobById = new Map<string, any>();
     const jobByCustomerId = new Map<string, any>();
+    const jobByLeadId = new Map<string, any>();
     for (const j of orgJobs) {
       if (j?.id) jobById.set(j.id, j);
       if (j?.customer_id && !jobByCustomerId.has(j.customer_id)) {
         jobByCustomerId.set(j.customer_id, j);
+      }
+      if (j?.lead_id && !jobByLeadId.has(j.lead_id)) {
+        jobByLeadId.set(j.lead_id, j);
       }
     }
     const warrantyByCustomerId = new Map<string, any>();
@@ -1040,6 +1449,7 @@ export class BeeService {
         otherAnswered: number;
         answeredCalls: number;
         interestedCalls: number;
+        outcomes: Record<string, number>;
       }
     >();
 
@@ -1049,24 +1459,40 @@ export class BeeService {
         continue;
       }
 
-      const matchedWarranty =
-        c?.queue_item?.warranty_record ||
-        (c?.customer_id ? warrantyByCustomerId.get(c.customer_id) : undefined);
-      const matchedJob =
-        (matchedWarranty?.job_id ? jobById.get(matchedWarranty.job_id) : undefined) ||
+      const meta = (c?.jev_metadata as any) || {};
+      const metaJobType =
+        (typeof meta.jobTypeRef === 'string' && meta.jobTypeRef.trim()) ||
+        (typeof meta.job_type === 'string' && meta.job_type.trim()) ||
+        null;
+
+      const callWarranty = c?.queue_item?.warranty_record;
+      const callQueueJob = c?.queue_item?.job_id ? jobById.get(c.queue_item.job_id) : undefined;
+      const callWarrantyJob = callWarranty?.job_id ? jobById.get(callWarranty.job_id) : undefined;
+      const callLeadJob = c?.lead_id ? jobByLeadId.get(c.lead_id) : undefined;
+      const customerWarranty = c?.customer_id
+        ? warrantyByCustomerId.get(c.customer_id)
+        : undefined;
+      const customerJob =
+        (customerWarranty?.job_id ? jobById.get(customerWarranty.job_id) : undefined) ||
         (c?.customer_id ? jobByCustomerId.get(c.customer_id) : undefined);
 
-      const dummyJobType =
-        (c?.jev_metadata as any)?.dummyGraphTest && (c?.jev_metadata as any)?.jobTypeRef
-          ? String((c.jev_metadata as any).jobTypeRef)
-          : null;
       const jobType =
-        dummyJobType ||
-        matchedWarranty?.job_type ||
-        matchedJob?.job_type ||
-        matchedJob?.estimate?.job_type ||
-        matchedJob?.lead?.job_type ||
+        metaJobType ||
+        c?.queue_item?.job_type ||
+        callQueueJob?.job_type ||
+        callQueueJob?.estimate?.job_type ||
+        callQueueJob?.lead?.job_type ||
+        callWarranty?.job_type ||
+        callWarrantyJob?.job_type ||
+        callWarrantyJob?.estimate?.job_type ||
+        callWarrantyJob?.lead?.job_type ||
+        callLeadJob?.job_type ||
+        callLeadJob?.lead?.job_type ||
         c?.job_type ||
+        customerWarranty?.job_type ||
+        customerJob?.job_type ||
+        customerJob?.estimate?.job_type ||
+        customerJob?.lead?.job_type ||
         'General Service';
 
       let entry = buckets.get(jobType);
@@ -1082,6 +1508,18 @@ export class BeeService {
           otherAnswered: 0,
           answeredCalls: 0,
           interestedCalls: 0,
+          outcomes: {
+            'Warranty plan': 0,
+            'New Job': 0,
+            'Needs a human': 0,
+            'Callback later': 0,
+            'Do not call': 0,
+            'Not interested': 0,
+            'Has other coverage': 0,
+            'Wrong number': 0,
+            'No answer / Machine': 0,
+            Other: 0,
+          },
         };
         buckets.set(jobType, entry);
       }
@@ -1105,6 +1543,24 @@ export class BeeService {
       else if (primaryTag === 'ALREADY_COVERED') entry.alreadyCovered++;
       else if (primaryTag === 'NOT_INTERESTED') entry.notInterested++;
       else entry.otherAnswered++;
+
+      // Map to the same 10 canonical outcomes as Calls per day
+      if (parsed.tags.includes('INTERESTED_WARRANTY')) entry.outcomes['Warranty plan']++;
+      else if (parsed.tags.includes('INTERESTED_NEW_WORK')) entry.outcomes['New Job']++;
+      else if (
+        parsed.tags.includes('COMPLAINT') ||
+        parsed.tags.includes('HANDOFF_HUMAN') ||
+        c.needs_human_alert
+      ) {
+        entry.outcomes['Needs a human']++;
+      } else if (parsed.tags.includes('CALLBACK_REQUESTED')) entry.outcomes['Callback later']++;
+      else if (parsed.tags.includes('ALREADY_COVERED')) entry.outcomes['Has other coverage']++;
+      else if (parsed.tags.includes('NOT_INTERESTED')) entry.outcomes['Not interested']++;
+      else if (parsed.tags.includes('DNC_REQUESTED')) entry.outcomes['Do not call']++;
+      else if (parsed.tags.includes('WRONG_NUMBER')) entry.outcomes['Wrong number']++;
+      else if (parsed.tags.includes('NO_ANSWER') || parsed.tags.includes('VOICEMAIL')) {
+        entry.outcomes['No answer / Machine']++;
+      } else entry.outcomes['Other']++;
 
       if (
         parsed.tags.includes('INTERESTED_WARRANTY') ||
@@ -1135,6 +1591,7 @@ export class BeeService {
           answeredCalls: entry.answeredCalls,
           interestRate,
           lowSample: entry.answeredCalls < 20,
+          outcomes: entry.outcomes,
         };
       })
       .sort((a, b) => b.jobsDialed - a.jobsDialed || b.interestRate - a.interestRate);
@@ -7320,5 +7777,55 @@ export class BeeService {
         ...(j.customer?.email ? { customerEmail: j.customer.email } : {}),
       };
     });
+  }
+
+  /**
+   * Marks a "Needs a human" Bee call log item as resolved after a human places a
+   * manual outbound call (without creating a Bee call log).
+   */
+  static async resolveNeedsHumanCall(orgId: string, callLogId: string, userId: string): Promise<boolean> {
+    const callLog = await prisma.beeCallLog.findFirst({
+      where: { id: callLogId, organization_id: orgId },
+      select: { id: true, customer_id: true, jev_metadata: true },
+    });
+    if (!callLog) return false;
+
+    const customer = await prisma.customer.findFirst({
+      where: { id: callLog.customer_id, organization_id: orgId },
+      select: { id: true },
+    });
+
+    if (customer) {
+      await prisma.manualCommunicationLog.create({
+        data: {
+          organization_id: orgId,
+          channel: 'CALL',
+          direction: 'OUT',
+          occurred_at: new Date(),
+          performed_by: userId,
+          logged_by: userId,
+          customer_id: customer.id,
+          notes: 'Manual follow-up call placed from Bee Needs a human.',
+        },
+      });
+    }
+
+    const existingMeta =
+      callLog.jev_metadata && typeof callLog.jev_metadata === 'object' && !Array.isArray(callLog.jev_metadata)
+        ? (callLog.jev_metadata as Record<string, unknown>)
+        : {};
+
+    await prisma.beeCallLog.update({
+      where: { id: callLog.id },
+      data: {
+        jev_metadata: {
+          ...existingMeta,
+          needsHumanResolvedAt: new Date().toISOString(),
+          needsHumanResolvedBy: userId,
+        },
+      },
+    });
+
+    return true;
   }
 }

@@ -163,6 +163,7 @@ export interface BeeCallsPerDayItem {
 
 export interface BeeNeedsHumanItem {
   id: string;
+  customerId?: string;
   customerName: string;
   customerPhone: string;
   tag: string;
@@ -222,6 +223,39 @@ export interface BeeRecentCallItem {
   audio_url?: string;
 }
 
+export interface ExpiringWarrantyStatusTotals {
+  count: number;
+  jobValue: number;
+}
+
+export type ExpiringWarrantyStatusKey = 'opportunity' | 'didntConvert' | 'noAnswer' | 'inQueue';
+export type ExpiringWarrantyWindowKey = '0-30' | '31-60' | '61-90';
+
+export interface ExpiringWarrantyWindow {
+  key: ExpiringWarrantyWindowKey;
+  startDate: string;
+  endDate: string;
+  count: number;
+  jobValue: number;
+  missingJobValueCount: number;
+  unqueuedCount: number;
+  statuses: Record<ExpiringWarrantyStatusKey, ExpiringWarrantyStatusTotals>;
+}
+
+export interface ExpiringWarrantiesResponse {
+  ok?: boolean;
+  asOf: string;
+  timezone: string;
+  warrantyTerm: { value: number; unit: 'days' | 'months' | 'years' } | null;
+  totals: {
+    count: number;
+    jobValue: number;
+    opportunityCount: number;
+    opportunityJobValue: number;
+  };
+  windows: ExpiringWarrantyWindow[];
+}
+
 export interface BeeOwnerAnalytics {
   outcomeBuckets: {
     opportunities: number;
@@ -241,19 +275,16 @@ export interface BeeOwnerAnalytics {
     count: number;
     pct: number;
   }>;
-  performanceByJobType: Array<{
-    name: string;
-    dialed: number;
-    reached: number;
-    opportunities: number;
-    reachRate: number;
-    opportunityRate: number;
-  }>;
   expiringPipeline: Array<{
     window: string;
     count: number;
     estimatedValue: number;
   }>;
+  nonConversionSummary?: {
+    prevNonConverted: number;
+    prevTotalCalls: number;
+    periodDays: number;
+  };
 }
 
 export interface BeeJobTypeResponsiveness {
@@ -270,6 +301,7 @@ export interface BeeJobTypeResponsiveness {
   answeredCalls: number;
   interestRate: number;
   lowSample: boolean;
+  outcomes?: Record<string, number>;
 }
 
 export interface BeeOpportunityByAgent {
@@ -283,6 +315,8 @@ export interface BeeOpportunityByAgent {
 
 export interface BeeMetricsResponse {
   ok: boolean;
+  range?: string;
+  periodDays?: number;
   isActive: boolean;
   callWindow: {
     start: string;
@@ -624,7 +658,19 @@ export interface BeeSettingsItem {
 }
 
 export const beeApi = {
-  getMetrics: (range?: string) => api.get<BeeMetricsResponse>('/api/ai-farm/bee/metrics', { params: { range } }).then((r) => r.data),
+  getMetrics: (range?: string) => {
+    let tz: string | undefined;
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      tz = undefined;
+    }
+    return api.get<BeeMetricsResponse>('/api/ai-farm/bee/metrics', { params: { range, tz } }).then((r) => r.data);
+  },
+  getExpiringWarranties: () =>
+    api.get<ExpiringWarrantiesResponse>('/api/ai-farm/bee/expiring-warranties').then((r) => r.data),
+  resolveNeedsHuman: (id: string) =>
+    api.post<{ ok: boolean; resolved: boolean }>(`/api/ai-farm/bee/needs-human/${id}/resolve`, {}).then((r) => r.data),
   toggleStatus: (isActive: boolean) => api.post<{ ok: boolean; isActive: boolean; settings?: BeeSettingsItem }>('/api/ai-farm/bee/toggle-status', { isActive }).then((r) => r.data),
   
   getCalls: (params?: { page?: number; limit?: number; outcome?: string; agent?: string; search?: string; from?: string; to?: string }) =>
@@ -636,8 +682,15 @@ export const beeApi = {
   classifyCallStageTwo: (id: string) =>
     api.post<{ ok: boolean; message: string; call: BeeCallLogItem }>(`/api/ai-farm/bee/calls/${id}/classify`).then((r) => r.data),
 
-  getQueue: (status?: string) =>
-    api.get<{ ok: boolean; items: BeeQueueItem[] }>('/api/ai-farm/bee/queue', { params: { status } }).then((r) => r.data),
+  getQueue: (
+    status?: string,
+    filters?: { expiresFrom?: string; expiresTo?: string; callStatus?: string }
+  ) =>
+    api
+      .get<{ ok: boolean; items: BeeQueueItem[] }>('/api/ai-farm/bee/queue', {
+        params: { status, ...filters },
+      })
+      .then((r) => r.data),
   callNow: (queueItemId: string) =>
     api.post<{ ok: boolean; callResult: any }>('/api/ai-farm/bee/queue/call-now', { queueItemId }).then((r) => r.data),
   skipQueueItem: (queueItemId: string, reason?: string) =>

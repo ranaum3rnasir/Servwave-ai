@@ -116,10 +116,10 @@ export const BEE_USAGE_CONFIG = {
  * - Extra minutes: light violet (used) -> dark violet (remaining)
  */
 export const BEE_USAGE_COLORS = {
-  planUsed: '#86EFAC',
+  planUsed: '#16A34A',
   plan: '#16A34A',
   planBg: '#16A34A',
-  extraUsed: '#C4B5FD',
+  extraUsed: '#7C3AED',
   extra: '#7C3AED',
   extraBg: '#7C3AED',
   payg: '#EA580C',

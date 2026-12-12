@@ -21,13 +21,45 @@ import { FilterPopover, facetSelectionCount } from '@/pages/v2/_shared/filterPop
 import { AppliedFilterBar } from '@/pages/v2/_shared/appliedFilters';
 import type { FacetConfig, FacetOption, FilterState } from '@/lib/filters/types';
 
+function formatHourRangeLabel(h: number): string {
+  const fmt = (hr: number) => {
+    const normalized = ((hr % 24) + 24) % 24;
+    if (normalized === 0) return '12a';
+    if (normalized < 12) return `${normalized}a`;
+    if (normalized === 12) return '12p';
+    return `${normalized - 12}p`;
+  };
+  return `${fmt(h)}–${fmt(h + 1)}`;
+}
+
+const TIME_RANGE_PRESETS = [
+  { value: 'morning', label: 'Morning (6a–12p)' },
+  { value: 'afternoon', label: 'Afternoon (12p–5p)' },
+  { value: 'evening', label: 'Evening (5p–9p)' },
+  { value: 'night', label: 'Night (9p–6a)' },
+] as const;
+
 export const callLogFilterRegistry: FacetConfig[] = [
   {
     key: 'date',
     kind: 'dateRange',
     param: 'date',
-    label: 'Date & Time',
+    label: 'Date',
     icon: 'M8 2v4 M16 2v4 M5 4H19A2 2 0 0 1 21 6V20A2 2 0 0 1 19 22H5A2 2 0 0 1 3 20V6A2 2 0 0 1 5 4Z M3 10h18',
+  },
+  {
+    key: 'timeRange',
+    kind: 'multi',
+    param: 'timeRange',
+    label: 'Time range',
+    icon: 'M12 6v6l4 2 M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z',
+    options: [
+      ...TIME_RANGE_PRESETS,
+      ...Array.from({ length: 24 }, (_, h) => ({
+        value: `h${h}`,
+        label: formatHourRangeLabel(h),
+      })),
+    ],
   },
   {
     key: 'outcome',
@@ -373,10 +405,133 @@ const OUTCOME_LABEL_TO_FILTER_VALUE: Record<string, string> = {
   Other: 'OTHER',
 };
 
+const TimeRangeFacetControl: React.FC<{
+  values: string[];
+  onChange: (nextValues: string[]) => void;
+}> = ({ values, onChange }) => {
+  const [customFrom, setCustomFrom] = useState('09:00');
+  const [customTo, setCustomTo] = useState('17:00');
+
+  const toggleValue = (val: string) => {
+    if (values.includes(val)) {
+      onChange(values.filter((v) => v !== val));
+    } else {
+      onChange([...values, val]);
+    }
+  };
+
+  const addCustomRange = () => {
+    if (!customFrom || !customTo) return;
+    const token = `${customFrom}–${customTo}`;
+    if (!values.includes(token)) {
+      onChange([...values, token]);
+    }
+  };
+
+  const customRanges = values.filter((v) => /^\d{2}:\d{2}\s*[–-]\s*\d{2}:\d{2}$/.test(v));
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+          Time ranges
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {TIME_RANGE_PRESETS.map((preset) => {
+            const active = values.includes(preset.value);
+            return (
+              <button
+                key={preset.value}
+                type="button"
+                onClick={() => toggleValue(preset.value)}
+                className={`px-2 py-1.5 rounded-md border text-left text-xs transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-primary text-primary-foreground border-primary font-medium'
+                    : 'bg-background border-border hover:bg-muted/60 text-foreground'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div>
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+          Custom time range
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="time"
+            value={customFrom}
+            onChange={(e) => setCustomFrom(e.target.value)}
+            aria-label="Time range from"
+            className="h-8 flex-1 min-w-0 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          />
+          <span className="text-muted-foreground text-xs">–</span>
+          <input
+            type="time"
+            value={customTo}
+            onChange={(e) => setCustomTo(e.target.value)}
+            aria-label="Time range to"
+            className="h-8 flex-1 min-w-0 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          />
+          <Button type="button" size="sm" variant="outline" onClick={addCustomRange} className="h-8 px-2.5 text-xs">
+            Add
+          </Button>
+        </div>
+        {customRanges.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {customRanges.map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => toggleValue(r)}
+                className="inline-flex items-center gap-1 rounded-full bg-primary/10 text-primary px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+              >
+                {r}
+                <X className="h-3 w-3" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+          Specific hours
+        </div>
+        <div className="grid grid-cols-3 gap-1 max-h-[150px] overflow-y-auto pr-0.5">
+          {Array.from({ length: 24 }, (_, h) => {
+            const val = `h${h}`;
+            const active = values.includes(val);
+            return (
+              <button
+                key={val}
+                type="button"
+                onClick={() => toggleValue(val)}
+                className={`px-1.5 py-1 rounded text-[11px] border text-center transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-primary text-primary-foreground border-primary font-medium'
+                    : 'bg-background border-border hover:bg-muted/60 text-foreground'
+                }`}
+              >
+                {formatHourRangeLabel(h)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export function parseCallLogUrlFilters(searchParams: URLSearchParams): {
   from?: string;
   to?: string;
   outcomes: string[];
+  timeRanges?: string[];
 } {
   const from = searchParams.get('from')?.trim() || undefined;
   const to = searchParams.get('to')?.trim() || undefined;
@@ -392,7 +547,27 @@ export function parseCallLogUrlFilters(searchParams: URLSearchParams): {
     )
   );
 
-  return { from, to, outcomes: mapped };
+  const rawTimes = searchParams
+    .getAll('time')
+    .flatMap((v) => v.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const legacyHours = searchParams
+    .getAll('hour')
+    .flatMap((v) => v.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((h) => (/^\d+$/.test(h) ? `h${h}` : h));
+
+  const timeRanges = Array.from(new Set([...rawTimes, ...legacyHours]));
+
+  return {
+    from,
+    to,
+    outcomes: mapped,
+    ...(timeRanges.length > 0 ? { timeRanges } : {}),
+  };
 }
 
 export const BeeCallLogTab: React.FC = () => {
@@ -442,6 +617,9 @@ export const BeeCallLogTab: React.FC = () => {
           .filter(Boolean),
       };
     }
+    if (urlFilters.timeRanges && urlFilters.timeRanges.length > 0) {
+      init.timeRange = { kind: 'multi', values: urlFilters.timeRanges };
+    }
     if (callsFilterAgent && callsFilterAgent !== 'all') {
       init.agent = {
         kind: 'multi',
@@ -454,11 +632,16 @@ export const BeeCallLogTab: React.FC = () => {
     return init;
   });
 
-  // Apply URL query parameters (?from=...&to=...&outcome=...) when they change
+  // Apply URL query parameters (?from=...&to=...&outcome=...&time=...) when they change
   React.useEffect(() => {
     const params = new URLSearchParams(searchParamsKey);
     const urlFilters = parseCallLogUrlFilters(params);
-    if (!urlFilters.from && !urlFilters.to && urlFilters.outcomes.length === 0) {
+    if (
+      !urlFilters.from &&
+      !urlFilters.to &&
+      urlFilters.outcomes.length === 0 &&
+      (!urlFilters.timeRanges || urlFilters.timeRanges.length === 0)
+    ) {
       return;
     }
 
@@ -475,6 +658,12 @@ export const BeeCallLogTab: React.FC = () => {
         next.outcome = {
           kind: 'multi',
           values: urlFilters.outcomes,
+        };
+      }
+      if (urlFilters.timeRanges && urlFilters.timeRanges.length > 0) {
+        next.timeRange = {
+          kind: 'multi',
+          values: urlFilters.timeRanges,
         };
       }
       return next;
@@ -548,12 +737,21 @@ export const BeeCallLogTab: React.FC = () => {
       nextParams.delete('from');
       nextParams.delete('to');
       nextParams.delete('outcome');
+      nextParams.delete('time');
+      nextParams.delete('day');
+      nextParams.delete('hour');
       if (next.date && next.date.kind === 'dateRange') {
         if (next.date.from) nextParams.set('from', next.date.from);
         if (next.date.to) nextParams.set('to', next.date.to);
       }
       for (const v of nextOutcomeValues) {
         nextParams.append('outcome', v);
+      }
+      const nextTimeRange = next.timeRange;
+      if (nextTimeRange && nextTimeRange.kind === 'multi' && Array.isArray(nextTimeRange.values)) {
+        for (const v of nextTimeRange.values.filter(Boolean)) {
+          nextParams.append('time', v);
+        }
       }
       setSearchParams(nextParams, { replace: true });
     },
@@ -590,6 +788,14 @@ export const BeeCallLogTab: React.FC = () => {
   const dateFrom = dateFilter && dateFilter.kind === 'dateRange' ? dateFilter.from : undefined;
   const dateTo = dateFilter && dateFilter.kind === 'dateRange' ? dateFilter.to : undefined;
 
+  const hasClientOnlyFilters = useMemo(() => {
+    const keys: Array<keyof FilterState> = ['attempt', 'sentiment', 'job_type', 'timeRange'];
+    return keys.some((k) => {
+      const v = callLogFilterState[k];
+      return v && v.kind === 'multi' && Array.isArray(v.values) && v.values.length > 0;
+    });
+  }, [callLogFilterState]);
+
   React.useEffect(() => {
     if (jobTypeWarranties.length === 0) {
       loadJobTypeWarranties();
@@ -600,15 +806,17 @@ export const BeeCallLogTab: React.FC = () => {
   }, [jobTypeWarranties.length, loadJobTypeWarranties, agents.length, loadAgents]);
 
   React.useEffect(() => {
-    loadCalls(currentPage, pageSize, { from: dateFrom, to: dateTo });
+    const fetchPage = hasClientOnlyFilters ? 1 : currentPage;
+    const fetchLimit = hasClientOnlyFilters ? 200 : pageSize;
+    loadCalls(fetchPage, fetchLimit, { from: dateFrom, to: dateTo });
 
     const intervalId = setInterval(() => {
-      loadCalls(currentPage, pageSize, { from: dateFrom, to: dateTo });
+      loadCalls(fetchPage, fetchLimit, { from: dateFrom, to: dateTo });
     }, 4000);
 
     const handleSync = () => {
       if (document.visibilityState === 'visible') {
-        loadCalls(currentPage, pageSize, { from: dateFrom, to: dateTo });
+        loadCalls(fetchPage, fetchLimit, { from: dateFrom, to: dateTo });
       }
     };
 
@@ -620,7 +828,7 @@ export const BeeCallLogTab: React.FC = () => {
       window.removeEventListener('focus', handleSync);
       document.removeEventListener('visibilitychange', handleSync);
     };
-  }, [loadCalls, currentPage, pageSize, dateFrom, dateTo]);
+  }, [loadCalls, currentPage, pageSize, dateFrom, dateTo, hasClientOnlyFilters]);
 
   const resolveCallLogOptions = useCallback((sourceId: string): FacetOption[] => {
     if (sourceId === 'agents') {
@@ -772,17 +980,39 @@ export const BeeCallLogTab: React.FC = () => {
         if (!jobTypeVal.values.includes(jt)) return false;
       }
 
+      // Time range facet filter (uses browser local time to match Call Logs display and Best time to call heatmap)
+      const timeRangeVal = callLogFilterState.timeRange;
+      if (timeRangeVal && timeRangeVal.kind === 'multi' && timeRangeVal.values.length > 0) {
+        const callDateStr = c.called_at || c.t;
+        if (!callDateStr) return false;
+        const callDate = new Date(callDateStr);
+        if (isNaN(callDate.getTime())) return false;
+        const callHour = callDate.getHours();
+        const callMinutes = callHour * 60 + callDate.getMinutes();
+
+        const matchesTime = timeRangeVal.values.some((token) => {
+          if (token === 'morning') return callHour >= 6 && callHour < 12;
+          if (token === 'afternoon') return callHour >= 12 && callHour < 17;
+          if (token === 'evening') return callHour >= 17 && callHour < 21;
+          if (token === 'night') return callHour >= 21 || callHour < 6;
+          const hourMatch = /^h(\d+)$/.exec(token);
+          if (hourMatch?.[1]) return callHour === Number(hourMatch[1]);
+          const customMatch = /^(\d{2}):(\d{2})\s*[–-]\s*(\d{2}):(\d{2})$/.exec(token);
+          if (customMatch) {
+            const startMin = Number(customMatch[1]) * 60 + Number(customMatch[2]);
+            const endMin = Number(customMatch[3]) * 60 + Number(customMatch[4]);
+            return startMin <= endMin
+              ? callMinutes >= startMin && callMinutes <= endMin
+              : callMinutes >= startMin || callMinutes <= endMin;
+          }
+          return false;
+        });
+        if (!matchesTime) return false;
+      }
+
       return true;
     });
   }, [calls, callsSearch, callLogFilterState]);
-
-  const hasClientOnlyFilters = useMemo(() => {
-    const keys: Array<keyof FilterState> = ['attempt', 'sentiment', 'job_type'];
-    return keys.some((k) => {
-      const v = callLogFilterState[k];
-      return v && v.kind === 'multi' && Array.isArray(v.values) && v.values.length > 0;
-    });
-  }, [callLogFilterState]);
 
   const effectiveRowCount = hasClientOnlyFilters ? filteredCalls.length : callsTotal;
   const totalPages = Math.max(1, Math.ceil(effectiveRowCount / pageSize));
@@ -1119,6 +1349,16 @@ export const BeeCallLogTab: React.FC = () => {
                     resolveOptions={resolveCallLogOptions}
                     resolveMax={() => 0}
                     statusDomain="lead"
+                    renderFacet={(facet, ctx) => {
+                      if (facet.key !== 'timeRange') return undefined;
+                      const vals = ctx.value?.kind === 'multi' ? ctx.value.values : [];
+                      return (
+                        <TimeRangeFacetControl
+                          values={vals}
+                          onChange={(nextValues) => ctx.onChange({ kind: 'multi', values: nextValues })}
+                        />
+                      );
+                    }}
                   />
 
                   {/* Export CSV Button */}

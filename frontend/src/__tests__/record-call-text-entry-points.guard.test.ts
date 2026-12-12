@@ -44,6 +44,7 @@ const TABLE: Record<string, Use> = {
   'pages/v2/schedule/components/eventEditor.tsx': 'CUSTOMER_NUMBER',
   'features/estimate-workspace/components/CustomerHeader.tsx': 'CUSTOMER_NUMBER',
   'pages/v2/invoices/InvoiceDetailPage.tsx': 'CUSTOMER_NUMBER',
+  'pages/v2/bee/tabs/BeeHomeTab.tsx': 'CUSTOMER_NUMBER',
   'pages/CustomerDetailPage.tsx': 'CUSTOMER_NUMBER',
   'pages/v2/customers/CustomerDetailPage.tsx': 'CUSTOMER_NUMBER',
   'components/jobs/TeamCard.tsx': 'NOT_A_CUSTOMER',

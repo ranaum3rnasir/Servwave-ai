@@ -1,35 +1,45 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
   Cell,
   Pie,
   PieChart,
   ResponsiveContainer,
   Tooltip,
-  XAxis,
-  YAxis,
 } from 'recharts';
-import { ArrowRight, X } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { Heading } from '@/ui-kit/components/ui/heading';
 import { beeApi, type BeeCallLogItem, type BeeMetricsResponse, type BeeOwnerAnalytics } from '@/lib/api/bee';
 import { cn } from '@/lib/utils';
 import { BeeDateRangeChip } from './BeeDateRangeChip';
+import {
+  NON_CONVERTED_OUTCOMES,
+  OUTCOME_GROUPS_CONFIG,
+  type Outcome,
+} from '@/constants/outcomeColors';
+import { InfoTip } from './InfoTip';
+import { CHART_INFO } from './chartInfo';
+import { UpcomingExpiringWarrantiesCard } from './UpcomingExpiringWarrantiesCard';
 
-const DECLINE_REASON_TO_OUTCOME: Record<string, string> = {
-  'Already has coverage': 'ALREADY_COVERED',
-  'Not interested': 'NOT_INTERESTED',
+const OUTCOME_TAG_TO_FILTER: Record<Outcome, string> = {
+  'Warranty plan': 'INTERESTED_WARRANTY',
+  'New Job': 'INTERESTED_NEW_WORK',
+  'Needs a human': 'human',
   'Callback later': 'CALLBACK_REQUESTED',
-  'Do not call': 'DNC_REQUESTED',
+  'Has other coverage': 'ALREADY_COVERED',
+  'Not interested': 'NOT_INTERESTED',
   'Wrong number': 'WRONG_NUMBER',
+  'Do not call': 'DNC_REQUESTED',
+  'No answer / Machine': 'NO_ANSWER',
+  Other: 'OTHER',
 };
 
-type GraphKey = 'outcomes' | 'bestTime' | 'declines' | 'jobTypes';
+
+type GraphKey = 'outcomes' | 'bestTime' | 'declines';
 
 interface GraphOverride {
   range: string;
   analytics?: BeeOwnerAnalytics;
+  callsPerDay?: BeeMetricsResponse['callsPerDay'];
   loading: boolean;
 }
 
@@ -42,39 +52,40 @@ interface BeeOwnerGraphsProps {
   dateRange?: string;
   onDateRangeChange?: (nextRange: string) => void;
   onFilterCallLogs?: (outcome: string) => void;
+  onNavigateToLogs?: (href: string) => void;
+  onOpenSettings?: () => void;
   callsPerDaySlot?: React.ReactNode;
+  needsHumanSlot?: React.ReactNode;
 }
 
-const BUCKET_META = [
-  {
-    key: 'opportunities' as const,
-    label: 'Opportunities',
-    sub: 'Warranty + New Job',
-    color: '#0F766E',
-    filterOutcome: 'INTERESTED_WARRANTY',
-  },
-  {
-    key: 'needsFollowUp' as const,
-    label: 'Needs follow-up',
-    sub: 'Callback + Human',
-    color: '#D97706',
-    filterOutcome: 'human',
-  },
-  {
-    key: 'noConnect' as const,
-    label: 'No connect',
-    sub: 'Voicemail / No answer',
-    color: '#94A3B8',
-    filterOutcome: 'NO_ANSWER',
-  },
-  {
-    key: 'closed' as const,
-    label: 'Closed',
-    sub: 'Not interested / DNC',
-    color: '#475569',
-    filterOutcome: 'none',
-  },
-];
+function resolveDateRangeBounds(range: string): { from: string; to: string } {
+  const fmt = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const now = new Date();
+  if (range === 'today') {
+    const t = fmt(now);
+    return { from: t, to: t };
+  }
+  if (range === 'yesterday') {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    const s = fmt(y);
+    return { from: s, to: s };
+  }
+  if (range.startsWith('custom:')) {
+    const [, start, end] = range.split(':');
+    if (start && end) return { from: start, to: end };
+  }
+  const match = /^(\d+)d$/i.exec(range);
+  const days = match?.[1] ? Math.max(1, parseInt(match[1], 10)) : 30;
+  const start = new Date(now);
+  start.setDate(start.getDate() - (days - 1));
+  return { from: fmt(start), to: fmt(now) };
+}
 
 function formatHour(h: number): string {
   if (h === 0) return '12a';
@@ -83,12 +94,28 @@ function formatHour(h: number): string {
   return `${h - 12}p`;
 }
 
-function heatCellClass(dialed: number, reachRate: number): string {
-  if (dialed === 0) return 'bg-slate-100 text-slate-400';
-  if (reachRate >= 60) return 'bg-[#0F766E] text-white';
-  if (reachRate >= 40) return 'bg-[#14B8A6] text-white';
-  if (reachRate >= 20) return 'bg-[#99F6E4] text-[#0F172A]';
-  return 'bg-[#E2E8F0] text-slate-700';
+const MIN_CALLS_FOR_BEST = 3;
+
+interface AnswerRateTone {
+  bg: string;
+  text?: string;
+  border: string;
+}
+
+const ANSWER_RATE_TONES = {
+  noCalls: { bg: '#F8FAFC', border: '1px dashed #E2E8F0' },
+  poor: { bg: '#FEE2E2', text: '#B91C1C', border: 'none' },
+  fair: { bg: '#FEF3C7', text: '#B45309', border: 'none' },
+  good: { bg: '#BBF7D0', text: '#15803D', border: 'none' },
+  best: { bg: '#15803D', text: '#FFFFFF', border: 'none' },
+} as const satisfies Record<string, AnswerRateTone>;
+
+function getAnswerRateTone(dialed: number, rate: number): AnswerRateTone {
+  if (dialed === 0) return ANSWER_RATE_TONES.noCalls;
+  if (rate >= 75) return ANSWER_RATE_TONES.best;
+  if (rate >= 50) return ANSWER_RATE_TONES.good;
+  if (rate >= 25) return ANSWER_RATE_TONES.fair;
+  return ANSWER_RATE_TONES.poor;
 }
 
 function buildFallbackAnalytics(
@@ -143,7 +170,6 @@ function buildFallbackAnalytics(
     .sort((a, b) => b.count - a.count);
 
   const heatmapMap = new Map<string, { dialed: number; reached: number }>();
-  const jobTypeMap = new Map<string, { dialed: number; reached: number; opportunities: number }>();
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
   for (const c of calls) {
@@ -162,12 +188,6 @@ function buildFallbackAnalytics(
       if (wasReached) cur.reached += 1;
       heatmapMap.set(hKey, cur);
     }
-    const jt = c.job_type || 'General Service';
-    const jtCur = jobTypeMap.get(jt) || { dialed: 0, reached: 0, opportunities: 0 };
-    jtCur.dialed += 1;
-    if (wasReached) jtCur.reached += 1;
-    if (oc.includes('WARRANTY') || oc.includes('NEW_WORK')) jtCur.opportunities += 1;
-    jobTypeMap.set(jt, jtCur);
   }
 
   const reachHeatmap: BeeOwnerAnalytics['reachHeatmap'] = [];
@@ -184,32 +204,169 @@ function buildFallbackAnalytics(
     }
   }
 
-  const performanceByJobType = Array.from(jobTypeMap.entries())
-    .map(([name, s]) => ({
-      name,
-      dialed: s.dialed,
-      reached: s.reached,
-      opportunities: s.opportunities,
-      reachRate: s.dialed > 0 ? Math.round((s.reached / s.dialed) * 100) : 0,
-      opportunityRate: s.reached > 0 ? Math.round((s.opportunities / s.reached) * 100) : 0,
-    }))
-    .slice(0, 6);
-
-  const upcomingCount = metrics?.upcomingExpirations?.length ?? 0;
-  const expiringPipeline = [
-    { window: 'Next 30 days', count: upcomingCount, estimatedValue: upcomingCount * 250 },
-    { window: '31–60 days', count: 0, estimatedValue: 0 },
-    { window: '61–90 days', count: 0, estimatedValue: 0 },
-  ];
+  const expiringPipeline: BeeOwnerAnalytics['expiringPipeline'] = [];
 
   return {
     outcomeBuckets,
     reachHeatmap,
     declineReasons,
-    performanceByJobType,
     expiringPipeline,
   };
 }
+
+export const CallOutcomesAtAGlanceCard: React.FC<{
+  metrics?: BeeMetricsResponse | null;
+  isLoading?: boolean;
+  dateRange?: string;
+  onFilterCallLogs?: (outcome: string) => void;
+  className?: string;
+}> = ({ metrics, isLoading = false, dateRange = '7d', onFilterCallLogs, className }) => {
+  const [overrideRange, setOverrideRange] = useState<string | null>(null);
+  const [overrideCallsPerDay, setOverrideCallsPerDay] = useState<BeeMetricsResponse['callsPerDay'] | null>(null);
+
+  const activeRange = overrideRange ?? dateRange;
+  const outcomesCallsPerDay =
+    (overrideRange ? overrideCallsPerDay : null) ?? metrics?.callsPerDay ?? [];
+
+  const handleRangeChange = async (nextRange: string) => {
+    setOverrideRange(nextRange);
+    try {
+      const res = await beeApi.getMetrics(nextRange);
+      setOverrideCallsPerDay(res.callsPerDay ?? []);
+    } catch {
+      // keep previous data on transient error
+    }
+  };
+
+  const donutData = useMemo(() => {
+    const counts = new Map<Outcome, number>();
+    for (const day of outcomesCallsPerDay) {
+      const o = day.outcomes || {};
+      for (const group of OUTCOME_GROUPS_CONFIG) {
+        for (const { tag } of group.tags) {
+          counts.set(tag, (counts.get(tag) ?? 0) + Number(o[tag] ?? 0));
+        }
+      }
+    }
+    return OUTCOME_GROUPS_CONFIG.flatMap((group) =>
+      group.tags.map(({ tag, color }) => ({
+        key: tag,
+        label: tag,
+        color,
+        value: counts.get(tag) ?? 0,
+        filterOutcome: OUTCOME_TAG_TO_FILTER[tag],
+      }))
+    );
+  }, [outcomesCallsPerDay]);
+
+  const totalBucketCalls = useMemo(
+    () => donutData.reduce((s, d) => s + d.value, 0),
+    [donutData]
+  );
+
+  return (
+    <div
+      className={cn(
+        'h-full p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between',
+        className
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-1.5">
+          <Heading level={3} scale="sm" className="font-bold text-text-primary">
+            Call outcomes at a glance
+          </Heading>
+          <InfoTip {...CHART_INFO.callOutcomesAtAGlance} />
+        </div>
+        <BeeDateRangeChip value={activeRange} onChange={handleRangeChange} />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-[240px_1fr] items-center gap-5 my-auto">
+        <div className="relative h-[230px] w-full [&_.recharts-wrapper]:outline-none [&_*]:outline-none">
+          {totalBucketCalls > 0 ? (
+            <>
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={donutData.filter((d) => d.value > 0)}
+                    dataKey="value"
+                    nameKey="label"
+                    innerRadius={68}
+                    outerRadius={102}
+                    paddingAngle={2}
+                    stroke="none"
+                    isAnimationActive={false}
+                  >
+                    {donutData
+                      .filter((d) => d.value > 0)
+                      .map((entry) => (
+                        <Cell
+                          key={entry.key}
+                          fill={entry.color}
+                          className="cursor-pointer focus:outline-none"
+                          style={{ outline: 'none' }}
+                          onClick={() => onFilterCallLogs?.(entry.filterOutcome)}
+                        />
+                      ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(val: number, name: string) => [`${val} calls`, name]}
+                    wrapperStyle={{ zIndex: 30, pointerEvents: 'none' }}
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      opacity: 1,
+                      borderRadius: '10px',
+                      border: '1px solid #E2E8F0',
+                      boxShadow: '0 4px 12px rgba(15, 23, 42, 0.08)',
+                      fontSize: '12px',
+                      color: '#0F172A',
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                <span className="text-2xl font-bold text-text-primary">{totalBucketCalls}</span>
+                <span className="text-xs text-text-secondary">calls</span>
+              </div>
+            </>
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-text-secondary">
+              {isLoading ? 'Loading...' : 'No calls yet'}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-0.5">
+          {donutData.map((b) => {
+            const pct = totalBucketCalls > 0 ? Math.round((b.value / totalBucketCalls) * 100) : 0;
+            return (
+              <button
+                key={b.key}
+                type="button"
+                onClick={() => onFilterCallLogs?.(b.filterOutcome)}
+                className="w-full flex items-center justify-between gap-3 px-2 py-1 rounded-md hover:bg-slate-100/70 transition-colors text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="size-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: b.color }}
+                  />
+                  <span className="text-[13px] font-medium text-text-primary truncate">
+                    {b.label}
+                  </span>
+                </div>
+                <div className="text-right shrink-0 tabular-nums">
+                  <span className="text-xs font-semibold text-text-primary">{b.value}</span>
+                  <span className="text-[11px] text-text-secondary ml-1">({pct}%)</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
   analytics: directAnalytics,
@@ -218,7 +375,10 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
   isLoading = false,
   dateRange = '7d',
   onFilterCallLogs,
+  onNavigateToLogs,
+  onOpenSettings,
   callsPerDaySlot,
+  needsHumanSlot,
 }) => {
   const baseAnalytics = useMemo(
     () => directAnalytics ?? buildFallbackAnalytics(metrics, calls),
@@ -238,6 +398,7 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
         [key]: {
           range: nextRange,
           analytics: res.ownerAnalytics ?? buildFallbackAnalytics(res, calls),
+          callsPerDay: res.callsPerDay,
           loading: false,
         },
       }));
@@ -256,166 +417,129 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
   const getGraphRange = (key: GraphKey) => graphOverrides[key]?.range ?? dateRange;
   const getGraphAnalytics = (key: GraphKey) => graphOverrides[key]?.analytics ?? baseAnalytics;
 
-  const [hoveredHeatCell, setHoveredHeatCell] = useState<{
-    day: string;
-    hour: number;
-    dialed: number;
-    reached: number;
-    reachRate: number;
-  } | null>(null);
-  const [pinnedDeclineReason, setPinnedDeclineReason] = useState<string | null>(null);
-
-  const outcomeBuckets = getGraphAnalytics('outcomes')?.outcomeBuckets;
-  const donutData = useMemo(() => {
-    if (!outcomeBuckets) return [];
-    return BUCKET_META.map((b) => ({
-      ...b,
-      value: outcomeBuckets[b.key] || 0,
-    }));
-  }, [outcomeBuckets]);
-  const totalBucketCalls = useMemo(
-    () => donutData.reduce((s, d) => s + d.value, 0),
-    [donutData]
-  );
+  const heatDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const heatHours = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
 
   const heatmap = getGraphAnalytics('bestTime')?.reachHeatmap ?? [];
   const bestWindow = useMemo(() => {
-    const withDials = heatmap.filter((c) => c.dialed > 0);
-    if (withDials.length === 0) return null;
-    return withDials.reduce((best, cur) => {
-      if (cur.reachRate > best.reachRate) return cur;
-      if (cur.reachRate === best.reachRate && cur.dialed > best.dialed) return cur;
-      return best;
+    const eligible = heatmap
+      .filter((c) => c.dialed >= MIN_CALLS_FOR_BEST && heatDays.includes(c.day) && heatHours.includes(c.hour))
+      .map((c) => ({
+        ...c,
+        rate: Math.round((c.reached / c.dialed) * 100),
+      }));
+    if (eligible.length === 0) return null;
+    return eligible.reduce((best, cur) => {
+      if (cur.rate !== best.rate) return cur.rate > best.rate ? cur : best;
+      if (cur.dialed !== best.dialed) return cur.dialed > best.dialed ? cur : best;
+      const dayDiff = heatDays.indexOf(cur.day) - heatDays.indexOf(best.day);
+      if (dayDiff !== 0) return dayDiff < 0 ? cur : best;
+      return cur.hour < best.hour ? cur : best;
     });
   }, [heatmap]);
 
-  const declineReasons = getGraphAnalytics('declines')?.declineReasons ?? [];
-  const jobTypePerf = getGraphAnalytics('jobTypes')?.performanceByJobType ?? [];
-  const expiringPipeline = baseAnalytics?.expiringPipeline ?? [];
+  const declinesCallsPerDay =
+    graphOverrides.declines?.callsPerDay ?? metrics?.callsPerDay ?? [];
 
-  const heatDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const heatHours = useMemo(() => {
-    const base = new Set<number>([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
-    for (const c of heatmap) {
-      if (c.dialed > 0) base.add(c.hour);
+  const { activeDeclineBars, nonConvertedTotal, declinesTotalCalls } = useMemo(() => {
+    const counts = new Map<Outcome, number>();
+    let totalAll = 0;
+    for (const day of declinesCallsPerDay) {
+      const o = day.outcomes || {};
+      for (const group of OUTCOME_GROUPS_CONFIG) {
+        for (const { tag } of group.tags) {
+          const val = Number(o[tag] ?? 0);
+          totalAll += val;
+          if (NON_CONVERTED_OUTCOMES.includes(tag)) {
+            counts.set(tag, (counts.get(tag) ?? 0) + val);
+          }
+        }
+      }
     }
-    return Array.from(base).sort((a, b) => a - b);
-  }, [heatmap]);
+    const nonConvTotal = NON_CONVERTED_OUTCOMES.reduce(
+      (sum, tag) => sum + (counts.get(tag) ?? 0),
+      0
+    );
+    const allReasons = NON_CONVERTED_OUTCOMES.map((tag) => {
+      const count = counts.get(tag) ?? 0;
+      const pct = nonConvTotal > 0 ? Math.round((count / nonConvTotal) * 100) : 0;
+      return {
+        reason: tag,
+        count,
+        pct,
+        filterOutcome: OUTCOME_TAG_TO_FILTER[tag],
+      };
+    });
+
+    return {
+      activeDeclineBars: allReasons.filter((r) => r.count > 0).sort((a, b) => b.count - a.count),
+      nonConvertedTotal: nonConvTotal,
+      declinesTotalCalls: totalAll,
+    };
+  }, [declinesCallsPerDay]);
+
+  const nonConversionSharePct =
+    declinesTotalCalls > 0 ? Math.round((nonConvertedTotal / declinesTotalCalls) * 100) : 0;
+
+  const navigateToDeclineLogs = (reason: Outcome) => {
+    const filterOutcome = OUTCOME_TAG_TO_FILTER[reason];
+    if (onNavigateToLogs) {
+      const { from, to } = resolveDateRangeBounds(getGraphRange('declines'));
+      const params = new URLSearchParams({
+        tab: 'calls',
+        from,
+        to,
+        outcome: filterOutcome,
+      });
+      onNavigateToLogs(`/bee?${params.toString()}`);
+      return;
+    }
+    onFilterCallLogs?.(filterOutcome);
+  };
+
+
+
 
   return (
     <div className="space-y-4">
-      {/* Owner Row A: Calls Per Day + Call Outcomes at a Glance */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Owner Row A: Calls Per Day + Needs a Human */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         {callsPerDaySlot}
-
-        {/* Call Outcomes at a Glance */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <Heading level={3} scale="sm" className="font-bold text-text-primary">
-              Call outcomes at a glance
-            </Heading>
-            <BeeDateRangeChip
-              value={getGraphRange('outcomes')}
-              onChange={(r) => handleGraphRangeChange('outcomes', r)}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr] items-center gap-4 my-auto">
-            <div className="relative h-[180px] w-full">
-              {totalBucketCalls > 0 ? (
-                <>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={donutData.filter((d) => d.value > 0)}
-                        dataKey="value"
-                        nameKey="label"
-                        innerRadius={52}
-                        outerRadius={76}
-                        paddingAngle={3}
-                      >
-                        {donutData
-                          .filter((d) => d.value > 0)
-                          .map((entry) => (
-                            <Cell
-                              key={entry.key}
-                              fill={entry.color}
-                              className="cursor-pointer"
-                              onClick={() => onFilterCallLogs?.(entry.filterOutcome)}
-                            />
-                          ))}
-                      </Pie>
-                      <Tooltip
-                        formatter={(val: number, name: string) => [`${val} calls`, name]}
-                        contentStyle={{
-                          borderRadius: '10px',
-                          border: '1px solid #E2E8F0',
-                          fontSize: '12px',
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span className="text-xl font-bold text-text-primary">{totalBucketCalls}</span>
-                    <span className="text-[11px] text-text-secondary">calls</span>
-                  </div>
-                </>
-              ) : (
-                <div className="h-full flex items-center justify-center text-xs text-text-secondary">
-                  {isLoading ? 'Loading...' : 'No calls yet'}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              {donutData.map((b) => {
-                const pct =
-                  totalBucketCalls > 0 ? Math.round((b.value / totalBucketCalls) * 100) : 0;
-                return (
-                  <button
-                    key={b.key}
-                    type="button"
-                    onClick={() => onFilterCallLogs?.(b.filterOutcome)}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-border/60 hover:border-slate-300 hover:bg-slate-50/70 transition-colors text-left"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="size-2.5 rounded-sm shrink-0"
-                        style={{ backgroundColor: b.color }}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-text-primary truncate">
-                          {b.label}
-                        </div>
-                        <div className="text-[11px] text-text-secondary truncate">{b.sub}</div>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="text-xs font-bold text-text-primary tabular-nums">
-                        {b.value}
-                      </span>
-                      <span className="text-[11px] text-text-secondary ml-1">({pct}%)</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        {needsHumanSlot ?? (
+          <CallOutcomesAtAGlanceCard
+            metrics={metrics}
+            isLoading={isLoading}
+            dateRange={dateRange}
+            onFilterCallLogs={onFilterCallLogs}
+          />
+        )}
       </div>
 
       {/* Owner Row B: Best Time to Call Heatmap + Why Customers Didn't Convert */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         {/* 3. Best Time to Call Heatmap */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <Heading level={3} scale="sm" className="font-bold text-text-primary">
-              Best time to call
-            </Heading>
+        <div className="h-full p-5 rounded-2xl bg-surface-light border border-[#E4E8EC] shadow-sm flex flex-col justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-1.5">
+              <Heading level={3} scale="sm" className="font-bold text-[#0C2D3A]">
+                Best time to call
+              </Heading>
+              <InfoTip {...CHART_INFO.bestTimeToCall} />
+            </div>
             <div className="flex items-center gap-2 shrink-0">
-              {bestWindow && (
-                <span className="inline-flex items-center rounded-full bg-[#DDEFEE] text-[#0F3D3E] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap">
-                  Best: {bestWindow.day} {formatHour(bestWindow.hour)} ({bestWindow.reachRate}%)
+              {bestWindow ? (
+                <span
+                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap"
+                  style={{ backgroundColor: '#DCFCE7', color: '#15803D' }}
+                >
+                  Best: {bestWindow.day} {formatHour(bestWindow.hour)} · {bestWindow.rate}%
+                </span>
+              ) : (
+                <span
+                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap"
+                  style={{ backgroundColor: '#F1F5F9', color: '#64727A' }}
+                >
+                  Not enough data yet
                 </span>
               )}
               <BeeDateRangeChip
@@ -428,8 +552,8 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
           <div className="overflow-x-auto">
             <div className="min-w-[360px] space-y-1">
               <div
-                className="grid gap-1 text-[10px] text-text-secondary text-center pb-0.5"
-                style={{ gridTemplateColumns: `36px repeat(${heatHours.length}, minmax(0, 1fr))` }}
+                className="grid gap-1 text-[10px] text-[#64727A] text-center pb-0.5"
+                style={{ gridTemplateColumns: `32px repeat(${heatHours.length}, minmax(0, 1fr))` }}
               >
                 <span />
                 {heatHours.map((h) => (
@@ -440,9 +564,9 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
                 <div
                   key={day}
                   className="grid gap-1 items-center"
-                  style={{ gridTemplateColumns: `36px repeat(${heatHours.length}, minmax(0, 1fr))` }}
+                  style={{ gridTemplateColumns: `32px repeat(${heatHours.length}, minmax(0, 1fr))` }}
                 >
-                  <span className="text-[11px] font-medium text-text-secondary">{day}</span>
+                  <span className="text-[11px] font-medium text-[#3B4B54]">{day}</span>
                   {heatHours.map((hour) => {
                     const cell = heatmap.find((c) => c.day === day && c.hour === hour) || {
                       day,
@@ -451,19 +575,55 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
                       reached: 0,
                       reachRate: 0,
                     };
+                    const rate = cell.dialed > 0 ? Math.round((cell.reached / cell.dialed) * 100) : 0;
+                    const tone = getAnswerRateTone(cell.dialed, rate);
+                    const isBest =
+                      bestWindow !== null && bestWindow.day === day && bestWindow.hour === hour;
+                    const hourLabel = formatHour(hour);
+                    const tooltip =
+                      cell.dialed > 0
+                        ? `${day} ${hourLabel} · ${cell.reached} of ${cell.dialed} calls answered (${rate}%) — click to view call logs`
+                        : `${day} ${hourLabel} · no calls — click to view call logs`;
+                    const ariaLabel =
+                      cell.dialed > 0
+                        ? `${day} ${hourLabel}: ${cell.reached} of ${cell.dialed} answered, ${rate}%`
+                        : `${day} ${hourLabel}: no calls`;
+
+                    const handleSlotClick = () => {
+                      const { from, to } = resolveDateRangeBounds(getGraphRange('bestTime'));
+                      const params = new URLSearchParams({
+                        tab: 'calls',
+                        from,
+                        to,
+                        time: `h${hour}`,
+                      });
+                      onNavigateToLogs?.(`/bee?${params.toString()}`);
+                    };
+
                     return (
-                      <div
+                      <button
                         key={hour}
-                        onMouseEnter={() => setHoveredHeatCell(cell)}
-                        onMouseLeave={() => setHoveredHeatCell(null)}
-                        title={`${day} ${formatHour(hour)}: ${cell.reached}/${cell.dialed} reached (${cell.reachRate}%)`}
-                        className={cn(
-                          'h-6 rounded-[4px] flex items-center justify-center text-[10px] font-semibold transition-transform hover:scale-105',
-                          heatCellClass(cell.dialed, cell.reachRate)
-                        )}
+                        type="button"
+                        onClick={handleSlotClick}
+                        title={tooltip}
+                        aria-label={ariaLabel}
+                        className="h-9 rounded-[6px] flex flex-col items-center justify-center cursor-pointer transition-transform hover:scale-[1.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+                        style={{
+                          backgroundColor: tone.bg,
+                          color: tone.text,
+                          border: tone.border,
+                          boxShadow: isBest ? '0 0 0 1.5px #FFFFFF, 0 0 0 3px #15803D' : undefined,
+                        }}
                       >
-                        {cell.dialed > 0 ? `${cell.reachRate}` : ''}
-                      </div>
+                        {cell.dialed > 0 && (
+                          <>
+                            <span className="text-[11px] font-bold leading-none">{rate}%</span>
+                            <span className="text-[9px] font-medium leading-none mt-0.5 opacity-85">
+                              {cell.reached}/{cell.dialed}
+                            </span>
+                          </>
+                        )}
+                      </button>
                     );
                   })}
                 </div>
@@ -471,236 +631,131 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 mt-2 border-t border-border flex items-center justify-between text-xs text-text-secondary">
-            <span>
-              {hoveredHeatCell
-                ? `${hoveredHeatCell.day} ${formatHour(hoveredHeatCell.hour)}: ${hoveredHeatCell.reached} of ${hoveredHeatCell.dialed} answered (${hoveredHeatCell.reachRate}%)`
-                : 'Hover a cell to inspect reach rate'}
-            </span>
-            <div className="flex items-center gap-1.5 text-[10px]">
-              <span>Low</span>
-              <span className="size-2.5 rounded-xs bg-[#E2E8F0]" />
-              <span className="size-2.5 rounded-xs bg-[#99F6E4]" />
-              <span className="size-2.5 rounded-xs bg-[#14B8A6]" />
-              <span className="size-2.5 rounded-xs bg-[#0F766E]" />
-              <span>High</span>
+          <div className="mt-2 pt-3 border-t border-[#EEF1F3] flex flex-wrap items-center justify-end gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2.5 text-[#3B4B54]">
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block w-3.5 h-2.5 rounded-[3px]"
+                  style={{ backgroundColor: ANSWER_RATE_TONES.noCalls.bg, border: ANSWER_RATE_TONES.noCalls.border }}
+                />
+                No calls
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block w-3.5 h-2.5 rounded-[3px]"
+                  style={{ backgroundColor: ANSWER_RATE_TONES.poor.bg }}
+                />
+                0–24%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block w-3.5 h-2.5 rounded-[3px]"
+                  style={{ backgroundColor: ANSWER_RATE_TONES.fair.bg }}
+                />
+                25–49%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block w-3.5 h-2.5 rounded-[3px]"
+                  style={{ backgroundColor: ANSWER_RATE_TONES.good.bg }}
+                />
+                50–74%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block w-3.5 h-2.5 rounded-[3px]"
+                  style={{ backgroundColor: ANSWER_RATE_TONES.best.bg }}
+                />
+                75–100%
+              </span>
             </div>
           </div>
         </div>
 
-        {/* 4. Why Reached Customers Didn't Convert */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <Heading level={3} scale="sm" className="font-bold text-text-primary">
-              Why customers didn&apos;t convert
-            </Heading>
+        {/* 4. Why Customers Didn't Convert */}
+        <div className="h-full p-8 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col gap-[22px]">
+          {/* Title row */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Heading level={3} scale="sm" className="font-bold text-text-primary">
+                Why customers didn&apos;t convert
+              </Heading>
+              <InfoTip {...CHART_INFO.whyCustomersDidntConvert} ariaLabel="About this chart" />
+            </div>
             <BeeDateRangeChip
               value={getGraphRange('declines')}
               onChange={(r) => handleGraphRangeChange('declines', r)}
             />
           </div>
 
-          <div className="h-[220px] w-full">
-            {declineReasons.some((d) => d.count > 0) ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={declineReasons}
-                  layout="vertical"
-                  margin={{ top: 4, right: 24, left: 10, bottom: 4 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
-                  <XAxis type="number" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <YAxis
-                    type="category"
-                    dataKey="reason"
-                    width={130}
-                    tick={{ fontSize: 11, fill: '#334155' }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    formatter={(val: number, _name: string, item: any) => [
-                      `${val} calls (${item?.payload?.pct ?? 0}%)`,
-                      'Count',
-                    ]}
-                    contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Bar
-                    dataKey="count"
-                    radius={[0, 6, 6, 0]}
-                    barSize={18}
-                    className="cursor-pointer"
-                    onClick={(data: any) => {
-                      const reason = data?.reason ?? data?.payload?.reason;
-                      if (reason) {
-                        setPinnedDeclineReason((prev) => (prev === reason ? null : reason));
-                      }
-                    }}
-                  >
-                    {declineReasons.map((entry) => {
-                      const isPinned = pinnedDeclineReason === entry.reason;
-                      const isDimmed = pinnedDeclineReason !== null && !isPinned;
-                      return (
-                        <Cell
-                          key={entry.reason}
-                          fill={isPinned ? '#0F3D3E' : '#475569'}
-                          fillOpacity={isDimmed ? 0.45 : 1}
-                          className="cursor-pointer"
-                        />
-                      );
-                    })}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-text-secondary">
-                {isLoading ? 'Loading decline breakdown...' : 'No declined or DNC calls recorded.'}
-              </div>
-            )}
+          {/* Header summary */}
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <span className="text-[40px] font-bold leading-none tracking-[-0.02em] text-[#111827] tabular-nums">
+              {nonConvertedTotal}
+            </span>
+            <span className="text-sm text-[#6B7280] tabular-nums">
+              of {declinesTotalCalls} calls didn&apos;t convert ({nonConversionSharePct}%)
+            </span>
           </div>
 
-          {(() => {
-            const pinnedDecline = declineReasons.find((d) => d.reason === pinnedDeclineReason);
-            if (!pinnedDecline) return null;
-            return (
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-surface-light px-3 py-2 text-xs text-text-primary shadow-sm self-center">
-                <span className="inline-flex items-center gap-1.5 font-semibold">
-                  <span className="size-2.5 rounded-full bg-[#0F3D3E] shrink-0" />
-                  {pinnedDecline.reason} ({pinnedDecline.pct}%)
-                </span>
-
-                {onFilterCallLogs && (
+          {nonConvertedTotal > 0 ? (
+            <div className="flex flex-col gap-2.5 my-auto">
+              {activeDeclineBars.map((entry, idx) => {
+                const isTop = idx === 0;
+                const fillColor = isTop ? '#D92D20' : '#6B7280';
+                const callWord = entry.count === 1 ? 'call' : 'calls';
+                return (
                   <button
+                    key={entry.reason}
                     type="button"
-                    onClick={() =>
-                      onFilterCallLogs(
-                        DECLINE_REASON_TO_OUTCOME[pinnedDecline.reason] || pinnedDecline.reason
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-full bg-[#0F3D3E] text-white px-2.5 py-1 text-[11px] font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+                    onClick={() => navigateToDeclineLogs(entry.reason)}
+                    aria-label={`${entry.reason}: ${entry.count} ${callWord}, ${entry.pct}% of non-converted. View calls.`}
+                    className="w-full min-h-[52px] grid grid-cols-[minmax(120px,148px)_1fr_84px_20px] items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-[#F7F8FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#111827] cursor-pointer"
                   >
-                    <span>View {pinnedDecline.count} calls</span>
-                    <ArrowRight className="size-3" />
-                  </button>
-                )}
+                    <span className="text-[13px] font-medium text-[#111827] truncate">
+                      {entry.reason}
+                    </span>
 
-                <button
-                  type="button"
-                  onClick={() => setPinnedDeclineReason(null)}
-                  className="ml-0.5 rounded-full p-0.5 text-text-secondary hover:text-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label="Unpin decline reason"
-                  title="Unpin"
-                >
-                  <X className="size-3.5" />
-                </button>
-              </div>
-            );
-          })()}
+                    <div className="h-5 w-full rounded-full bg-[#F1F2F4] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${entry.pct}%`,
+                          backgroundColor: fillColor,
+                        }}
+                      />
+                    </div>
+
+                    <span className="text-right text-xs tabular-nums whitespace-nowrap">
+                      <strong className="font-bold text-[#111827]">{entry.count}</strong>
+                      <span className="text-[#6B7280]"> · {entry.pct}%</span>
+                    </span>
+
+                    <ChevronRight className="h-4 w-4 text-[#6B7280] justify-self-end" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-6 text-center text-sm text-[#6B7280]">
+              {isLoading ? 'Loading decline breakdown...' : 'Every call converted in this period.'}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Owner Row C: Performance by Job Type + Upcoming Expiring Warranties */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* 5. Performance by Job Type */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <Heading level={3} scale="sm" className="font-bold text-text-primary">
-              Performance by job type
-            </Heading>
-            <BeeDateRangeChip
-              value={getGraphRange('jobTypes')}
-              onChange={(r) => handleGraphRangeChange('jobTypes', r)}
-            />
-          </div>
-
-          <div className="h-[220px] w-full">
-            {jobTypePerf.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={jobTypePerf} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v) => `${v}%`}
-                    width={40}
-                  />
-                  <Tooltip
-                    formatter={(val: number, name: string) => [
-                      `${val}%`,
-                      name === 'reachRate' ? 'Reach rate' : 'Opportunity rate',
-                    ]}
-                    contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Bar dataKey="reachRate" name="reachRate" fill="#3E9C93" radius={[6, 6, 0, 0]} barSize={18} />
-                  <Bar dataKey="opportunityRate" name="opportunityRate" fill="#0F3D3E" radius={[6, 6, 0, 0]} barSize={18} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-text-secondary">
-                {isLoading ? 'Loading job type performance...' : 'No job type data yet.'}
-              </div>
-            )}
-          </div>
-
-          <div className="pt-3 mt-2 border-t border-border flex items-center gap-4 text-xs text-text-secondary">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2.5 rounded-sm bg-[#3E9C93]" />
-              Reach rate %
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2.5 rounded-sm bg-[#0F3D3E]" />
-              Opportunity rate %
-            </span>
-          </div>
-        </div>
-
-        {/* 6. Upcoming Expiring Warranties (30 / 60 / 90 days) */}
-        <div className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <Heading level={3} scale="sm" className="font-bold text-text-primary">
-              Upcoming expiring warranties
-            </Heading>
-            <span className="text-xs text-text-secondary">next 90 days</span>
-          </div>
-
-          <div className="h-[220px] w-full">
-            {expiringPipeline.some((e) => e.count > 0) ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={expiringPipeline} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="window" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} width={36} />
-                  <Tooltip
-                    formatter={(val: number, _name: string, item: any) => [
-                      `${val} warranties (~$${Number(item?.payload?.estimatedValue ?? 0).toLocaleString()})`,
-                      'Expiring',
-                    ]}
-                    contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Bar dataKey="count" fill="#0F766E" radius={[6, 6, 0, 0]} barSize={36} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-text-secondary">
-                {isLoading ? 'Loading warranty pipeline...' : 'No warranties expiring in the next 90 days.'}
-              </div>
-            )}
-          </div>
-        </div>
+      {/* Owner Row C: Call Outcomes at a Glance + Upcoming Expiring Warranties */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+        <CallOutcomesAtAGlanceCard
+          metrics={metrics}
+          isLoading={isLoading}
+          dateRange={dateRange}
+          onFilterCallLogs={onFilterCallLogs}
+        />
+        <UpcomingExpiringWarrantiesCard
+          onNavigateToQueue={onNavigateToLogs}
+          onOpenSettings={onOpenSettings}
+        />
       </div>
     </div>
   );

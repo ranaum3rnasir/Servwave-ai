@@ -53,13 +53,26 @@ export const BeeAgentView: React.FC = () => {
     error,
   } = useBeeStore();
 
-  // Activate the Call Log tab automatically when URL specifies tab=calls or call-log filters
+  // Activate the Call Log or Call Queue tab automatically when URL specifies tab or filter params
   React.useEffect(() => {
     const tabParam = searchParams.get('tab');
+    const hasQueueFilterParams =
+      searchParams.has('expiresFrom') ||
+      searchParams.has('expiresTo') ||
+      searchParams.has('callStatus');
+    if (tabParam === 'setup' && activeTab !== 'setup') {
+      setActiveTab('setup');
+      return;
+    }
+    if ((tabParam === 'queue' || hasQueueFilterParams) && activeTab !== 'queue') {
+      setActiveTab('queue');
+      return;
+    }
     const hasFilterParams =
       searchParams.has('from') ||
       searchParams.has('to') ||
-      searchParams.getAll('outcome').length > 0;
+      searchParams.getAll('outcome').length > 0 ||
+      searchParams.getAll('time').length > 0;
     if ((tabParam === 'calls' || hasFilterParams) && activeTab !== 'calls') {
       setActiveTab('calls');
     }
@@ -237,12 +250,27 @@ export const BeeAgentView: React.FC = () => {
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => {
-                  if (tab.value !== 'calls' && (searchParams.has('tab') || searchParams.has('from') || searchParams.has('to') || searchParams.has('outcome'))) {
+                  if (
+                    tab.value !== 'calls' &&
+                    tab.value !== 'queue' &&
+                    (searchParams.has('tab') ||
+                      searchParams.has('from') ||
+                      searchParams.has('to') ||
+                      searchParams.has('outcome') ||
+                      searchParams.has('time') ||
+                      searchParams.has('expiresFrom') ||
+                      searchParams.has('expiresTo') ||
+                      searchParams.has('callStatus'))
+                  ) {
                     const next = new URLSearchParams(searchParams);
                     next.delete('tab');
                     next.delete('from');
                     next.delete('to');
                     next.delete('outcome');
+                    next.delete('time');
+                    next.delete('expiresFrom');
+                    next.delete('expiresTo');
+                    next.delete('callStatus');
                     setSearchParams(next, { replace: true });
                   }
                   setActiveTab(tab.value as any);

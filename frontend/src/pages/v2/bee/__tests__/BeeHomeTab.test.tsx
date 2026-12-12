@@ -11,6 +11,20 @@ vi.mock('@/lib/ai-center/agentStatus', () => ({
 vi.mock('@/lib/api/beeUsage', () => ({
   useBeeUsageQuery: () => ({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() }),
 }));
+vi.mock('@/components/contact/useContactPolicyInput', () => ({
+  useContactPolicyInput: () => ({
+    phoneService: true,
+    switches: {
+      copyCustomerPhone: true,
+      copyCustomerEmail: true,
+      contactCustomers: true,
+      viewCustomers: true,
+      editCustomers: true,
+      editContactDetails: true,
+      editJobs: true,
+    },
+  }),
+}));
 
 describe('BeeHomeTab', () => {
   const mockStore = {
@@ -22,6 +36,7 @@ describe('BeeHomeTab', () => {
     setHomeDateRange: vi.fn(),
     homeAgentFilter: 'all',
     setHomeAgentFilter: vi.fn(),
+    loadMetrics: vi.fn(),
     loadCalls: vi.fn(),
     openCallDetail: vi.fn(),
   };

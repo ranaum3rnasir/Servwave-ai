@@ -26,7 +26,7 @@ describe('BeeService.computeJobTypeResponsiveness', () => {
 
     const res = BeeService.computeJobTypeResponsiveness(calls, [], []);
     expect(res).toHaveLength(1);
-    expect(res[0]).toEqual({
+    expect(res[0]).toMatchObject({
       jobType: 'HVAC',
       jobsDialed: 2,
       jobsAnswered: 0,
@@ -194,5 +194,42 @@ describe('BeeService.computeJobTypeResponsiveness', () => {
     expect(res[0]!.notInterested).toBe(15);
     expect(res[0]!.interestRate).toBe(0.25);
     expect(res[0]!.lowSample).toBe(false);
+  });
+
+  it('preserves per-call job types when a customer has multiple job types and a customer-level warranty exists', () => {
+    const calls = [
+      {
+        id: 'c-1',
+        customer_id: 'cust-1',
+        is_answered: true,
+        outcome: 'INTERESTED_WARRANTY',
+        jev_metadata: { jobTypeRef: 'Plumbing' },
+      },
+      {
+        id: 'c-2',
+        customer_id: 'cust-1',
+        is_answered: true,
+        outcome: 'NOT_INTERESTED',
+        job_type: 'Electrical',
+      },
+      {
+        id: 'c-3',
+        customer_id: 'cust-1',
+        is_answered: false,
+        outcome: 'NO_ANSWER',
+        queue_item: { id: 'q-3', status: 'completed', warranty_record: { job_type: 'Roofing' } },
+      },
+      {
+        id: 'c-4',
+        customer_id: 'cust-1',
+        is_answered: true,
+        outcome: 'INTERESTED_NEW_WORK',
+      },
+    ];
+    const warranties = [{ id: 'w-1', customer_id: 'cust-1', job_type: 'HVAC Service' }];
+
+    const res = BeeService.computeJobTypeResponsiveness(calls, [], warranties);
+    const jobTypes = res.map((r) => r.jobType).sort();
+    expect(jobTypes).toEqual(['Electrical', 'HVAC Service', 'Plumbing', 'Roofing']);
   });
 });

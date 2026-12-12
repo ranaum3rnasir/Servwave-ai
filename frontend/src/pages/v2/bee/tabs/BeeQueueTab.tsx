@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ColumnDef, VisibilityState } from '@tanstack/react-table';
 import { useBeeStore } from '@/stores/beeStore';
 import { useBeeUsageQuery } from '@/lib/api/beeUsage';
@@ -39,6 +39,26 @@ export const queueFilterRegistry: FacetConfig[] = [
     param: 'scheduled_date',
     label: 'Scheduled Time',
     icon: 'M8 2v4 M16 2v4 M5 4H19A2 2 0 0 1 21 6V20A2 2 0 0 1 19 22H5A2 2 0 0 1 3 20V6A2 2 0 0 1 5 4Z M3 10h18',
+  },
+  {
+    key: 'warranty_expiry',
+    kind: 'dateRange',
+    param: 'expires',
+    label: 'Warranty Expiry',
+    icon: 'M8 2v4 M16 2v4 M5 4H19A2 2 0 0 1 21 6V20A2 2 0 0 1 19 22H5A2 2 0 0 1 3 20V6A2 2 0 0 1 5 4Z M3 10h18',
+  },
+  {
+    key: 'call_status',
+    kind: 'multi',
+    param: 'callStatus',
+    label: 'Call Status',
+    icon: 'M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z',
+    options: [
+      { value: 'opportunity', label: 'Opportunity' },
+      { value: 'didntConvert', label: "Didn't convert" },
+      { value: 'noAnswer', label: 'No answer / Machine' },
+      { value: 'inQueue', label: 'In queue' },
+    ],
   },
   {
     key: 'attempt',
@@ -208,6 +228,11 @@ export function formatQueueScheduledTime(item: BeeQueueItem, defaultTz: string =
 
 export const BeeQueueTab: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsKey = searchParams.toString();
+  const expiresFromParam = searchParams.get('expiresFrom')?.trim() || undefined;
+  const expiresToParam = searchParams.get('expiresTo')?.trim() || undefined;
+  const callStatusParam = searchParams.get('callStatus')?.trim() || undefined;
   const { queueItems, loadQueue, callNow, skipQueueItem, rescheduleQueueItem } = useBeeStore();
   const { data: beeUsage } = useBeeUsageQuery();
   const isUsagePaused = beeUsage ? isBeeUsagePaused(beeUsage.status) : false;
@@ -221,23 +246,94 @@ export const BeeQueueTab: React.FC = () => {
 
   // Filters and Pagination for Active Outbound Queue
   const [searchQuery, setSearchQuery] = useState('');
-  const [queueFilterState, setQueueFilterState] = useState<FilterState>({});
+  const [queueFilterState, setQueueFilterState] = useState<FilterState>(() => {
+    const init: FilterState = {};
+    if (expiresFromParam || expiresToParam) {
+      init.warranty_expiry = {
+        kind: 'dateRange',
+        from: expiresFromParam ?? expiresToParam ?? '',
+        to: expiresToParam ?? expiresFromParam ?? '',
+      };
+    }
+    if (callStatusParam) {
+      init.call_status = {
+        kind: 'multi',
+        values: callStatusParam.split(',').map((s) => s.trim()).filter(Boolean),
+      };
+    }
+    return init;
+  });
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
   const queueContainerRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    setQueueFilterState((prev) => {
+      const next = { ...prev };
+      if (expiresFromParam || expiresToParam) {
+        next.warranty_expiry = {
+          kind: 'dateRange',
+          from: expiresFromParam ?? expiresToParam ?? '',
+          to: expiresToParam ?? expiresFromParam ?? '',
+        };
+      } else {
+        delete next.warranty_expiry;
+      }
+      if (callStatusParam) {
+        next.call_status = {
+          kind: 'multi',
+          values: callStatusParam.split(',').map((s) => s.trim()).filter(Boolean),
+        };
+      } else {
+        delete next.call_status;
+      }
+      return next;
+    });
+    setCurrentPage(1);
+  }, [searchParamsKey, expiresFromParam, expiresToParam, callStatusParam]);
+
+  const handleQueueFilterChange = useCallback(
+    (next: FilterState) => {
+      setQueueFilterState(next);
+      setCurrentPage(1);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('expiresFrom');
+      nextParams.delete('expiresTo');
+      nextParams.delete('callStatus');
+      const exp = next.warranty_expiry;
+      if (exp && exp.kind === 'dateRange') {
+        if (exp.from) nextParams.set('expiresFrom', exp.from);
+        if (exp.to) nextParams.set('expiresTo', exp.to);
+      }
+      const cs = next.call_status;
+      if (cs && cs.kind === 'multi' && cs.values.length > 0) {
+        nextParams.set('callStatus', cs.values.join(','));
+      }
+      setSearchParams(nextParams, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
   React.useEffect(() => {
-    loadQueue();
+    const activeFilters =
+      expiresFromParam || expiresToParam || callStatusParam
+        ? {
+            expiresFrom: expiresFromParam,
+            expiresTo: expiresToParam,
+            callStatus: callStatusParam,
+          }
+        : undefined;
+    loadQueue(activeFilters);
 
     // Live update polling so queue items are updated live without manual refresh
     const intervalId = setInterval(() => {
-      loadQueue();
+      loadQueue(activeFilters);
     }, 4000);
 
     const handleSync = () => {
       if (document.visibilityState === 'visible') {
-        loadQueue();
+        loadQueue(activeFilters);
       }
     };
 
@@ -249,7 +345,7 @@ export const BeeQueueTab: React.FC = () => {
       window.removeEventListener('focus', handleSync);
       document.removeEventListener('visibilitychange', handleSync);
     };
-  }, [loadQueue]);
+  }, [loadQueue, expiresFromParam, expiresToParam, callStatusParam]);
 
   // Column Visibility state (persisted to localStorage)
   const [visibleColumns, setVisibleColumns] = useState<VisibilityState>(() => {
@@ -442,6 +538,26 @@ export const BeeQueueTab: React.FC = () => {
           (reschedVal.values.includes('rescheduled') && isResched) ||
           (reschedVal.values.includes('original') && !isResched);
         if (!match) return false;
+      }
+
+      // Warranty Expiry filter
+      const expiryVal = queueFilterState.warranty_expiry;
+      if (expiryVal && expiryVal.kind === 'dateRange' && (expiryVal.from || expiryVal.to)) {
+        const expStr =
+          (item as any).expiration_date ||
+          (item.warranty_record?.warranty_end_date
+            ? String(item.warranty_record.warranty_end_date).slice(0, 10)
+            : '');
+        if (!expStr) return false;
+        if (expiryVal.from && expStr < expiryVal.from) return false;
+        if (expiryVal.to && expStr > expiryVal.to) return false;
+      }
+
+      // Call Status filter
+      const callStatusVal = queueFilterState.call_status;
+      if (callStatusVal && callStatusVal.kind === 'multi' && callStatusVal.values.length > 0) {
+        const itemCallStatus = (item as any).call_status || 'inQueue';
+        if (!callStatusVal.values.includes(itemCallStatus)) return false;
       }
 
       return true;
@@ -793,10 +909,7 @@ export const BeeQueueTab: React.FC = () => {
                   <FilterPopover
                     registry={queueFilterRegistry}
                     value={queueFilterState}
-                    onChange={(next) => {
-                      setQueueFilterState(next);
-                      setCurrentPage(1);
-                    }}
+                    onChange={handleQueueFilterChange}
                     resolveOptions={resolveQueueOptions}
                     resolveMax={() => 0}
                     statusDomain="lead"
@@ -817,10 +930,7 @@ export const BeeQueueTab: React.FC = () => {
                   <AppliedFilterBar
                     registry={queueFilterRegistry}
                     value={queueFilterState}
-                    onChange={(next) => {
-                      setQueueFilterState(next);
-                      setCurrentPage(1);
-                    }}
+                    onChange={handleQueueFilterChange}
                     resolveOptions={resolveQueueOptions}
                     resultCount={filteredQueueItems.length}
                     totalCount={queueItems.length}

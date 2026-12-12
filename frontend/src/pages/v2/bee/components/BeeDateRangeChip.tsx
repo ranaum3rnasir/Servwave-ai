@@ -25,6 +25,7 @@ interface BeeDateRangeChipProps {
   value: string;
   onChange: (nextRange: string) => void;
   className?: string;
+  children?: React.ReactNode;
 }
 
 const PRESETS = [
@@ -38,6 +39,7 @@ export const BeeDateRangeChip: React.FC<BeeDateRangeChipProps> = ({
   value,
   onChange,
   className,
+  children,
 }) => {
   const [open, setOpen] = useState(false);
   const [showCustom, setShowCustom] = useState(value.startsWith('custom:'));
@@ -54,17 +56,19 @@ export const BeeDateRangeChip: React.FC<BeeDateRangeChipProps> = ({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-secondary hover:text-text-primary hover:bg-slate-100 transition-colors cursor-pointer',
-            className
-          )}
-          title="Change time range"
-        >
-          <span>{formatBeeDateRangeLabel(value)}</span>
-          <ChevronDown className="h-3 w-3 opacity-70" />
-        </button>
+        {children ?? (
+          <button
+            type="button"
+            className={cn(
+              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-secondary hover:text-text-primary hover:bg-slate-100 transition-colors cursor-pointer',
+              className
+            )}
+            title="Change time range"
+          >
+            <span>{formatBeeDateRangeLabel(value)}</span>
+            <ChevronDown className="h-3 w-3 opacity-70" />
+          </button>
+        )}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-60 p-2 space-y-1">
         {PRESETS.map((p) => {

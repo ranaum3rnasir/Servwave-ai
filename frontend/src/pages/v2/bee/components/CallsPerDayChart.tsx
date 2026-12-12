@@ -10,18 +10,23 @@ import {
   YAxis,
 } from 'recharts';
 import { cn } from '@/lib/utils';
+import {
+  OUTCOME_GROUPS_CONFIG,
+  type Outcome,
+  type OutcomeGroupConfig,
+  type OutcomeGroupKey,
+  type OutcomeTagConfig,
+} from '@/constants/outcomeColors';
+import { InfoTip } from './InfoTip';
+import { CHART_INFO } from './chartInfo';
 
-export type Outcome =
-  | 'Warranty plan'
-  | 'New Job'
-  | 'Callback later'
-  | 'Needs a human'
-  | 'Has other coverage'
-  | 'Not interested'
-  | 'Wrong number'
-  | 'Do not call'
-  | 'No answer / Machine'
-  | 'Other';
+export {
+  OUTCOME_GROUPS_CONFIG,
+  type Outcome,
+  type OutcomeGroupConfig,
+  type OutcomeGroupKey,
+  type OutcomeTagConfig,
+};
 
 export type DayRow = {
   date: string; // YYYY-MM-DD (or bucket identifier)
@@ -33,65 +38,6 @@ export type CallLogFilter = {
   to: string;
   outcomes?: Outcome[];
 };
-
-export type OutcomeGroupKey = 'converted' | 'needs_follow_up' | 'not_a_fit' | 'no_contact';
-
-export interface OutcomeTagConfig {
-  tag: Outcome;
-  color: string;
-}
-
-export interface OutcomeGroupConfig {
-  key: OutcomeGroupKey;
-  label: string;
-  color: string;
-  tags: readonly OutcomeTagConfig[];
-}
-
-/**
- * Single source of truth for outcome groups, tag order (stacked bottom -> top),
- * and colors.
- */
-export const OUTCOME_GROUPS_CONFIG: readonly OutcomeGroupConfig[] = [
-  {
-    key: 'converted',
-    label: 'Converted',
-    color: '#257de0',
-    tags: [
-      { tag: 'Warranty plan', color: '#1b64be' },
-      { tag: 'New Job', color: '#6aabf1' },
-    ],
-  },
-  {
-    key: 'needs_follow_up',
-    label: 'Needs follow-up',
-    color: '#f47230',
-    tags: [
-      { tag: 'Needs a human', color: '#d45a1c' },
-      { tag: 'Callback later', color: '#f8a274' },
-    ],
-  },
-  {
-    key: 'not_a_fit',
-    label: 'Not a fit',
-    color: '#6a4ce2',
-    tags: [
-      { tag: 'Has other coverage', color: '#4f35b8' },
-      { tag: 'Not interested', color: '#7d63ea' },
-      { tag: 'Wrong number', color: '#a493f1' },
-      { tag: 'Do not call', color: '#2e1f7a' },
-    ],
-  },
-  {
-    key: 'no_contact',
-    label: 'No contact',
-    color: '#c3c9d4',
-    tags: [
-      { tag: 'No answer / Machine', color: '#c3c9d4' },
-      { tag: 'Other', color: '#9aa3b2' },
-    ],
-  },
-] as const;
 
 export function defaultGetLogsHref(filter: CallLogFilter): string {
   const params = new URLSearchParams();
@@ -176,6 +122,7 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('grouped');
   const [hiddenGroups, setHiddenGroups] = useState<Set<OutcomeGroupKey>>(() => new Set());
+  const [hiddenTags, setHiddenTags] = useState<Set<Outcome>>(() => new Set());
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [isPanelHovered, setIsPanelHovered] = useState(false);
@@ -245,22 +192,45 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
     });
   };
 
-  // Total calls per group across the entire range (for legend chips)
-  const groupTotals = useMemo(() => {
-    const totals: Record<OutcomeGroupKey, number> = {
+  const allTagConfigs = useMemo(
+    () => OUTCOME_GROUPS_CONFIG.flatMap((g) => g.tags),
+    []
+  );
+
+  const toggleTag = (tag: Outcome) => {
+    setHiddenTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(tag)) {
+        next.delete(tag);
+        return next;
+      }
+      if (next.size >= allTagConfigs.length - 1) {
+        return prev;
+      }
+      next.add(tag);
+      return next;
+    });
+  };
+
+  // Total calls per group and per tag across the entire range (for legend chips)
+  const { groupTotals, tagTotals } = useMemo(() => {
+    const gTotals: Record<OutcomeGroupKey, number> = {
       converted: 0,
       needs_follow_up: 0,
       not_a_fit: 0,
       no_contact: 0,
     };
+    const tTotals: Partial<Record<Outcome, number>> = {};
     for (const row of data) {
       for (const group of OUTCOME_GROUPS_CONFIG) {
         for (const { tag } of group.tags) {
-          totals[group.key] += Number(row[tag] ?? 0);
+          const val = Number(row[tag] ?? 0);
+          gTotals[group.key] += val;
+          tTotals[tag] = (tTotals[tag] ?? 0) + val;
         }
       }
     }
-    return totals;
+    return { groupTotals: gTotals, tagTotals: tTotals };
   }, [data]);
 
   // Active series definitions in bottom -> top order
@@ -273,15 +243,17 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
         groupKey: g.key,
       }));
     }
-    return OUTCOME_GROUPS_CONFIG.filter((g) => !hiddenGroups.has(g.key)).flatMap((g) =>
-      g.tags.map((t) => ({
-        dataKey: `tag_${t.tag}`,
-        label: t.tag,
-        color: t.color,
-        groupKey: g.key,
-      }))
+    return OUTCOME_GROUPS_CONFIG.flatMap((g) =>
+      g.tags
+        .filter((t) => !hiddenTags.has(t.tag))
+        .map((t) => ({
+          dataKey: `tag_${t.tag}`,
+          label: t.tag,
+          color: t.color,
+          groupKey: g.key,
+        }))
     );
-  }, [viewMode, hiddenGroups]);
+  }, [viewMode, hiddenGroups, hiddenTags]);
 
   // Build chart data with precomputed topVisibleKey per day
   const chartData: ChartDatum[] = useMemo(() => {
@@ -515,9 +487,10 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
     if (!activeDatum) return [];
     const reversedGroups = [...OUTCOME_GROUPS_CONFIG].reverse();
     return reversedGroups
-      .filter((g) => !hiddenGroups.has(g.key))
+      .filter((g) => (viewMode === 'grouped' ? !hiddenGroups.has(g.key) : true))
       .map((g) => {
         const tags = g.tags
+          .filter((t) => (viewMode === 'all' ? !hiddenTags.has(t.tag) : true))
           .map((t) => ({
             tag: t.tag,
             color: t.color,
@@ -528,7 +501,7 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
         return { group: g, total, tags };
       })
       .filter((item) => item.total > 0);
-  }, [activeDatum, hiddenGroups]);
+  }, [activeDatum, viewMode, hiddenGroups, hiddenTags]);
 
   return (
     <section
@@ -539,29 +512,31 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
       {/* Header row */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="m-0 text-base font-semibold text-foreground leading-tight">
-            Calls per day
-          </h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="m-0 text-base font-semibold text-foreground leading-tight">
+              Calls per day
+            </h3>
+            <InfoTip {...CHART_INFO.callsPerDay} />
+          </div>
           {isLoading && (
             <p className="m-0 mt-0.5 text-xs text-muted-foreground">Updating...</p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {headerRight}
+        <div className="flex flex-wrap items-center gap-3">
           <div
             role="group"
             aria-label="Chart grouping"
-            className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5 text-xs"
+            className="inline-flex items-center rounded-xl bg-[#F1F5F9] dark:bg-muted p-1 text-xs"
           >
             <button
               type="button"
               onClick={() => setViewMode('grouped')}
               aria-pressed={viewMode === 'grouped'}
               className={cn(
-                'rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer',
+                'rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer',
                 viewMode === 'grouped'
-                  ? 'bg-card text-foreground shadow-xs'
+                  ? 'bg-white dark:bg-card text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
@@ -572,51 +547,84 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
               onClick={() => setViewMode('all')}
               aria-pressed={viewMode === 'all'}
               className={cn(
-                'rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer',
+                'rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer',
                 viewMode === 'all'
-                  ? 'bg-card text-foreground shadow-xs'
+                  ? 'bg-white dark:bg-card text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
               All outcomes
             </button>
           </div>
+          {headerRight}
         </div>
       </div>
 
       {/* Legend chips */}
       <div className="flex flex-wrap items-center gap-2">
-        {OUTCOME_GROUPS_CONFIG.map((group) => {
-          const isHidden = hiddenGroups.has(group.key);
-          const count = groupTotals[group.key];
-          return (
-            <button
-              key={group.key}
-              type="button"
-              onClick={() => toggleGroup(group.key)}
-              aria-pressed={!isHidden}
-              data-testid={`legend-chip-${group.key}`}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                isHidden
-                  ? 'border-dashed border-border bg-transparent text-muted-foreground'
-                  : 'border-border bg-muted/40 text-foreground hover:bg-muted'
-              )}
-            >
-              <span
-                aria-hidden="true"
-                className="inline-block size-2.5 rounded-full shrink-0"
-                style={
-                  isHidden
-                    ? { backgroundColor: 'transparent', border: `2px solid ${group.color}` }
-                    : { backgroundColor: group.color }
-                }
-              />
-              <span>{group.label}</span>
-              <span className="tabular-nums text-muted-foreground">{count}</span>
-            </button>
-          );
-        })}
+        {viewMode === 'grouped'
+          ? OUTCOME_GROUPS_CONFIG.map((group) => {
+              const isHidden = hiddenGroups.has(group.key);
+              const count = groupTotals[group.key];
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  onClick={() => toggleGroup(group.key)}
+                  aria-pressed={!isHidden}
+                  data-testid={`legend-chip-${group.key}`}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    isHidden
+                      ? 'border-dashed border-border bg-transparent text-muted-foreground'
+                      : 'border-border bg-muted/40 text-foreground hover:bg-muted'
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2.5 rounded-full shrink-0"
+                    style={
+                      isHidden
+                        ? { backgroundColor: 'transparent', border: `2px solid ${group.color}` }
+                        : { backgroundColor: group.color }
+                    }
+                  />
+                  <span>{group.label}</span>
+                  <span className="tabular-nums text-muted-foreground">{count}</span>
+                </button>
+              );
+            })
+          : allTagConfigs.map(({ tag, color }) => {
+              const isHidden = hiddenTags.has(tag);
+              const count = tagTotals[tag] ?? 0;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => toggleTag(tag)}
+                  aria-pressed={!isHidden}
+                  data-testid={`legend-chip-tag-${tag}`}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    isHidden
+                      ? 'border-dashed border-border bg-transparent text-muted-foreground'
+                      : 'border-border bg-muted/40 text-foreground hover:bg-muted'
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2.5 rounded-full shrink-0"
+                    style={
+                      isHidden
+                        ? { backgroundColor: 'transparent', border: `2px solid ${color}` }
+                        : { backgroundColor: color }
+                    }
+                  />
+                  <span>{tag}</span>
+                  <span className="tabular-nums text-muted-foreground">{count}</span>
+                </button>
+              );
+            })}
       </div>
 
       {/* Chart */}
@@ -697,7 +705,7 @@ export const CallsPerDayChart: React.FC<CallsPerDayChartProps> = ({
               onMouseEnter={handlePanelMouseEnter}
               onMouseLeave={handlePanelMouseLeave}
               style={{ left: `${panelPosition.left}px`, width: `${panelPosition.width}px` }}
-              className="absolute top-2 z-30 rounded-xl border border-border bg-white dark:bg-slate-900 p-3 text-foreground shadow-lg"
+              className="absolute top-2 z-30 rounded-xl border border-border bg-white dark:bg-slate-900 p-3 text-foreground shadow-lg animate-in fade-in-0 zoom-in-95 transition-[left] duration-150 ease-out"
             >
               {/* Header link */}
               {(() => {

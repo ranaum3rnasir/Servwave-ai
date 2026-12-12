@@ -1,5 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useBeeStore } from '@/stores/beeStore';
+import { requestCall } from '@/lib/communication/phoneTabHandoff';
+import { CALL_NOT_SET_UP_MESSAGE, phoneDisplay } from '@/components/contact/contactDisplayPolicy';
+import { openDeviceLink, telHref } from '@/components/contact/contactHrefs';
+import { useContactPolicyInput } from '@/components/contact/useContactPolicyInput';
 import { useAgentStatus } from '@/lib/ai-center/agentStatus';
 import { formatSnakeCase } from '@/lib/utils';
 import {
@@ -22,6 +26,7 @@ import {
   TrendingDown,
   ClipboardList,
   CheckCircle2,
+  Check,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -36,11 +41,11 @@ import {
 } from '@/components/ui/select';
 import { token } from '@/design-system';
 import { useBeeUsageQuery } from '@/lib/api/beeUsage';
-import { beeApi, type BeeMetricsResponse } from '@/lib/api/bee';
+import { beeApi, type BeeJobTypeResponsiveness, type BeeMetricsResponse } from '@/lib/api/bee';
 import { BeeUsageMeterCard } from '../components/BeeUsageMeterCard';
 import { BeePaygTrackerCard } from '../components/BeePaygTrackerCard';
 import { BeeOwnerGraphs } from '../components/BeeOwnerGraphs';
-import { BeeJobTypeResponsivenessCard } from '../components/BeeJobTypeResponsivenessCard';
+import JobTypeResponsiveness, { type JobTypeStat } from '../components/JobTypeResponsiveness';
 import { BeeOpportunitiesByAgentCard } from '../components/BeeOpportunitiesByAgentCard';
 import { BeeDateRangeChip, formatBeeDateRangeLabel } from '../components/BeeDateRangeChip';
 import {
@@ -134,6 +139,7 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
     setHomeDateRange,
     homeAgentFilter,
     setHomeAgentFilter,
+    loadMetrics,
     loadCalls,
     openCallDetail,
     setCallsFilterOutcome,
@@ -151,9 +157,37 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
   const isLive = agentStatus.status === 'active';
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const contactPolicy = useContactPolicyInput();
+  const [manualDialedIds, setManualDialedIds] = useState<Set<string>>(() => new Set());
+  const [resolvingHumanId, setResolvingHumanId] = useState<string | null>(null);
+  const awaitingSystemCallRef = useRef(false);
+
+  useEffect(() => {
+    const handleWindowFocus = () => {
+      if (awaitingSystemCallRef.current) {
+        void loadMetrics(homeDateRange);
+      }
+    };
+    window.addEventListener('focus', handleWindowFocus);
+    return () => window.removeEventListener('focus', handleWindowFocus);
+  }, [homeDateRange, loadMetrics]);
   const [callsPerDayRange, setCallsPerDayRange] = useState<string | null>(null);
   const [callsPerDayMetrics, setCallsPerDayMetrics] = useState<BeeMetricsResponse | null>(null);
   const [callsPerDayLoading, setCallsPerDayLoading] = useState(false);
+  const [jobTypeRange, setJobTypeRange] = useState<string | null>(null);
+  const [jobTypeMetrics, setJobTypeMetrics] = useState<BeeJobTypeResponsiveness[] | null>(null);
+
+  const handleJobTypeRangeChange = async (nextRange: string) => {
+    setJobTypeRange(nextRange);
+    try {
+      const data = await beeApi.getMetrics(nextRange);
+      if (data.jobTypeResponsiveness) {
+        setJobTypeMetrics(data.jobTypeResponsiveness);
+      }
+    } catch {
+      // keep previous data if fetch fails
+    }
+  };
 
   const handleCallsPerDayRangeChange = async (nextRange: string) => {
     setCallsPerDayRange(nextRange);
@@ -184,6 +218,34 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
     () => buildCallsPerDayRows(callsPerDay, activeCallsPerDayMetrics?.callWindow?.end),
     [callsPerDay, activeCallsPerDayMetrics?.callWindow?.end]
   );
+  const jobTypeStats: JobTypeStat[] = useMemo(() => {
+    const raw = (jobTypeRange ? jobTypeMetrics : undefined) ?? metrics?.jobTypeResponsiveness ?? [];
+    return raw.map((r) => {
+      const o = r.outcomes;
+      return {
+        name: formatSnakeCase(r.jobType),
+        dialed: r.jobsDialed,
+        answerRate: Math.round((r.answerRate || 0) * 100),
+        interestRate: Math.round((r.interestRate || 0) * 100),
+        outcomes: {
+          warranty: o?.['Warranty plan'] ?? (o ? 0 : r.interestedWarranty ?? 0),
+          newJob: o?.['New Job'] ?? (o ? 0 : r.interestedNewWork ?? 0),
+          needsHuman:
+            (o?.['Needs a human'] ?? 0) +
+            (o?.['Callback later'] ?? (o ? 0 : r.callbackRequested ?? 0)),
+          other:
+            (o?.Other ?? (o ? 0 : r.otherAnswered ?? 0)) +
+            (o?.['No answer / Machine'] ?? 0),
+          otherCoverage: o?.['Has other coverage'] ?? (o ? 0 : r.alreadyCovered ?? 0),
+          notInterested:
+            (o?.['Not interested'] ?? (o ? 0 : r.notInterested ?? 0)) +
+            (o?.['Wrong number'] ?? 0),
+          doNotCall: o?.['Do not call'] ?? 0,
+        },
+      };
+    });
+  }, [jobTypeRange, jobTypeMetrics, metrics?.jobTypeResponsiveness]);
+
   const needsHumanList = metrics?.needsHuman ?? [];
 
   return (
@@ -261,20 +323,28 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         <div className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3.5 auto-rows-fr">
           {(() => {
+            const activeRange = metrics?.range ?? homeDateRange;
+            const periodDays = metrics?.periodDays ?? metrics?.ownerAnalytics?.nonConversionSummary?.periodDays;
+            const rangeDaysMatch = /^(\d+)d$/i.exec(activeRange.trim());
             const compLabel =
-              homeDateRange === 'today'
+              activeRange === 'today'
                 ? 'vs yesterday'
-                : homeDateRange === 'yesterday'
+                : activeRange === 'yesterday'
                 ? 'vs prior day'
-                : homeDateRange.startsWith('custom:')
-                ? 'vs prev period'
-                : `vs prev ${homeDateRange}`;
+                : activeRange.startsWith('custom:')
+                ? periodDays
+                  ? `vs prev ${periodDays} ${periodDays === 1 ? 'day' : 'days'}`
+                  : 'vs prev period'
+                : rangeDaysMatch
+                ? `vs prev ${rangeDaysMatch[1]} days`
+                : `vs prev ${activeRange}`;
             return [
               {
                 key: 'customersCalled',
                 label: 'Customers called',
                 value: metrics?.kpis?.customersCalled?.value ?? funnel?.totalCalls ?? 0,
                 deltaPct: metrics?.kpis?.customersCalled?.deltaPct,
+                prevValue: metrics?.kpis?.customersCalled?.prevValue,
                 icon: Users,
                 iconWrapClass: 'bg-[#E6F4F1] text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300',
                 isDanger: false,
@@ -288,6 +358,7 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 label: 'Reached',
                 value: metrics?.kpis?.reached?.value ?? funnel?.reached ?? 0,
                 deltaPct: metrics?.kpis?.reached?.deltaPct,
+                prevValue: metrics?.kpis?.reached?.prevValue,
                 icon: PhoneIncoming,
                 iconWrapClass: 'bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300',
                 isDanger: false,
@@ -301,6 +372,7 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 label: 'Warranty leads',
                 value: metrics?.kpis?.warrantyLeads?.value ?? metrics?.counts?.warrantyLeadsCount ?? 0,
                 deltaPct: metrics?.kpis?.warrantyLeads?.deltaPct,
+                prevValue: metrics?.kpis?.warrantyLeads?.prevValue,
                 icon: ShieldCheck,
                 iconWrapClass: 'bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300',
                 isDanger: false,
@@ -314,6 +386,7 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 label: 'New Job leads',
                 value: metrics?.kpis?.newWorkLeads?.value ?? metrics?.counts?.newWorkLeadsCount ?? 0,
                 deltaPct: metrics?.kpis?.newWorkLeads?.deltaPct,
+                prevValue: metrics?.kpis?.newWorkLeads?.prevValue,
                 icon: Hammer,
                 iconWrapClass: 'bg-[#DBEAFE] text-[#1D4ED8] dark:bg-blue-950/60 dark:text-blue-300',
                 isDanger: false,
@@ -338,8 +411,8 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 value: metrics?.kpis?.needsHumanCount?.value ?? needsHumanList.length,
                 deltaPct: undefined,
                 icon: AlertTriangle,
-                iconWrapClass: 'bg-danger/15 text-danger-strong',
-                isDanger: true,
+                iconWrapClass: 'bg-[rgba(245,158,11,0.15)] text-[#D97706]',
+                isWarning: true,
                 onActivate: () => {
                   const el = document.getElementById('needs-human-section');
                   if (el) el.scrollIntoView({ behavior: 'smooth' });
@@ -350,9 +423,10 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 label: 'Tasks created',
                 value: metrics?.kpis?.tasksCreated?.value ?? 0,
                 deltaPct: metrics?.kpis?.tasksCreated?.deltaPct,
+                prevValue: metrics?.kpis?.tasksCreated?.prevValue,
                 icon: ClipboardList,
                 iconWrapClass: 'bg-[#EDE9FE] text-[#6D28D9] dark:bg-violet-950/60 dark:text-violet-300',
-                isDanger: false,
+                isWarning: false,
                 onActivate: () => {
                   if (onNavigate) onNavigate('/tasks');
                 },
@@ -362,9 +436,10 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 label: 'Tasks closed',
                 value: metrics?.kpis?.tasksClosed?.value ?? 0,
                 deltaPct: metrics?.kpis?.tasksClosed?.deltaPct,
+                prevValue: metrics?.kpis?.tasksClosed?.prevValue,
                 icon: CheckCircle2,
                 iconWrapClass: 'bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300',
-                isDanger: false,
+                isWarning: false,
                 onActivate: () => {
                   if (onNavigate) onNavigate('/tasks');
                 },
@@ -383,16 +458,16 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                     if (e.key === 'Enter' || e.key === ' ') card.onActivate();
                   }}
                   className={
-                    card.isDanger
-                      ? 'p-5 rounded-2xl bg-danger-surface/35 border border-danger-border/90 hover:border-danger-strong/50 text-left shadow-sm hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between'
+                    card.isWarning
+                      ? 'p-5 rounded-2xl bg-[#FFFBEB] border border-[#FCD34D] hover:border-warning dark:bg-warning-surface/20 dark:border-warning-border/60 text-left shadow-sm hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between'
                       : 'p-5 rounded-2xl bg-surface-light border border-border/80 hover:border-brand/40 text-left shadow-sm hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between'
                   }
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span
                       className={
-                        card.isDanger
-                          ? 'text-xs font-semibold text-danger-text'
+                        card.isWarning
+                          ? 'text-xs font-semibold text-[#B45309] dark:text-warning-text'
                           : 'text-xs font-semibold text-text-secondary group-hover:text-text-primary transition-colors'
                       }
                     >
@@ -407,16 +482,16 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                     <div className="flex items-end justify-between gap-2">
                       <div
                         className={
-                          card.isDanger
-                            ? 'text-3xl font-bold tracking-tight tabular-nums text-danger-strong leading-none'
+                          card.isWarning
+                            ? 'text-3xl font-bold tracking-tight tabular-nums text-[#B45309] dark:text-warning-text leading-none'
                             : 'text-3xl font-bold tracking-tight tabular-nums text-text-primary leading-none'
                         }
                       >
                         {isLoading && !metrics ? (
                           <span
                             className={
-                              card.isDanger
-                                ? 'text-danger-text animate-pulse text-lg'
+                              card.isWarning
+                                ? 'text-[#B45309] dark:text-warning-text animate-pulse text-lg'
                                 : 'text-text-secondary animate-pulse text-lg'
                             }
                           >
@@ -430,8 +505,8 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                       </div>
                       <ArrowUpRight
                         className={
-                          card.isDanger
-                            ? 'h-4 w-4 text-danger-text opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0'
+                          card.isWarning
+                            ? 'h-4 w-4 text-[#B45309] dark:text-warning-text opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0'
                             : 'h-4 w-4 text-text-secondary opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0'
                         }
                       />
@@ -444,6 +519,11 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                     ) : hasDelta ? (
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span
+                          title={
+                            typeof card.prevValue === 'number'
+                              ? `${card.value} vs ${card.prevValue} (${compLabel})`
+                              : undefined
+                          }
                           className={
                             delta > 0
                               ? 'inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300 px-2 py-0.5 text-[11px] font-semibold tabular-nums'
@@ -487,53 +567,200 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
         />
       )}
 
-      {/* Row 1: Calls Per Day (full width) */}
-      <CallsPerDayChart
-        data={callsPerDayRows}
-        rangeLabel={formatBeeDateRangeLabel(callsPerDayRange ?? homeDateRange)}
-        isLoading={callsPerDayLoading || (isLoading && !metrics)}
-        getLogsHref={buildBeeCallLogsHref}
-        onNavigate={(href, filter) => {
-          if (onNavigate) {
-            onNavigate(href);
-            return;
-          }
-          setCallsFilters({
-            agent: 'all',
-            outcome: filter.outcomes?.join(',') || 'all',
-          });
-          setActiveTab('calls');
-        }}
-        headerRight={
-          <BeeDateRangeChip
-            value={callsPerDayRange ?? homeDateRange}
-            onChange={handleCallsPerDayRangeChange}
-          />
-        }
-      />
-
-      {/* Owner Analytics Graphs (6 Recharts cards in 2-column rows) */}
+      {/* Owner Analytics Graphs (with Calls per day alongside Call outcomes at a glance) */}
       <BeeOwnerGraphs
         analytics={metrics?.ownerAnalytics}
         metrics={metrics}
         calls={calls}
         isLoading={isLoading && !metrics}
         dateRange={homeDateRange}
+        callsPerDaySlot={
+          <CallsPerDayChart
+            data={callsPerDayRows}
+            rangeLabel={formatBeeDateRangeLabel(callsPerDayRange ?? homeDateRange)}
+            isLoading={callsPerDayLoading || (isLoading && !metrics)}
+            getLogsHref={buildBeeCallLogsHref}
+            className="h-full p-5 bg-surface-light border-border/80"
+            onNavigate={(href, filter) => {
+              if (onNavigate) {
+                onNavigate(href);
+                return;
+              }
+              setCallsFilters({
+                agent: 'all',
+                outcome: filter.outcomes?.join(',') || 'all',
+              });
+              setActiveTab('calls');
+            }}
+            headerRight={
+              <BeeDateRangeChip
+                value={callsPerDayRange ?? homeDateRange}
+                onChange={handleCallsPerDayRangeChange}
+              />
+            }
+          />
+        }
+        needsHumanSlot={
+          <div
+            id="needs-human-section"
+            className="h-full min-h-[380px] max-h-[430px] p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between border-b border-border pb-3 shrink-0">
+              <Heading level={3} scale="sm" className="font-bold flex items-center gap-2 text-text-primary">
+                <Hand className="h-4 w-4 text-danger-strong" />
+                Needs a human
+              </Heading>
+              <span className="text-xs font-bold text-danger-text bg-danger-surface px-2.5 py-0.5 rounded-full border border-danger-border">
+                {isLoading && !metrics ? '...' : metrics ? `${needsHumanList.length} open` : '-'}
+              </span>
+            </div>
+
+            <div className="divide-y divide-border flex-1 min-h-0 overflow-y-auto pr-1">
+              {needsHumanList.map((item) => {
+                const isComplaint = item.tag.toLowerCase().includes('complaint');
+                const isCallback = item.tag.toLowerCase().includes('callback');
+                const borderAccent = isComplaint
+                  ? 'border-l-4 border-danger bg-danger-surface/20'
+                  : isCallback
+                  ? 'border-l-4 border-warning bg-warning-surface/20'
+                  : 'border-l-4 border-ai-500 bg-ai-50/20';
+                const callPolicy = item.customerPhone
+                  ? phoneDisplay('customer_phone', item.customerPhone, null, contactPolicy)
+                  : null;
+                const canCall = Boolean(
+                  item.customerPhone &&
+                    callPolicy &&
+                    (callPolicy.call === 'in_app_dial' || callPolicy.call === 'native_link')
+                );
+                const callDisabledReason = !item.customerPhone
+                  ? 'No phone on file'
+                  : callPolicy?.call === 'disabled'
+                  ? CALL_NOT_SET_UP_MESSAGE
+                  : 'Calling is unavailable';
+                const isManualPendingConfirm = manualDialedIds.has(item.id);
+
+                const handleCallNow = () => {
+                  if (!canCall || !callPolicy || !item.customerPhone) return;
+                  if (callPolicy.call === 'in_app_dial') {
+                    awaitingSystemCallRef.current = true;
+                    requestCall(item.customerPhone, {
+                      customerId: item.customerId,
+                      customerName: item.customerName,
+                    });
+                    showToast(`Opening phone dialer to call ${item.customerName}…`);
+                    return;
+                  }
+                  if (callPolicy.call === 'native_link') {
+                    openDeviceLink(telHref(item.customerPhone));
+                    setManualDialedIds((prev) => new Set(prev).add(item.id));
+                    showToast(`Dialing ${item.customerName} from your phone. Confirm once the call is completed.`);
+                  }
+                };
+
+                const handleConfirmManualCall = async () => {
+                  setResolvingHumanId(item.id);
+                  try {
+                    await beeApi.resolveNeedsHuman(item.id);
+                    setManualDialedIds((prev) => {
+                      const next = new Set(prev);
+                      next.delete(item.id);
+                      return next;
+                    });
+                    await loadMetrics(homeDateRange);
+                    showToast(`Marked ${item.customerName} as called.`);
+                  } catch {
+                    showToast('Could not mark call as completed. Please try again.');
+                  } finally {
+                    setResolvingHumanId(null);
+                  }
+                };
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`pl-3 py-3 ${borderAccent} flex items-center justify-between gap-3 hover:bg-muted/30 transition rounded-r-xl`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-sm text-text-primary">
+                          {item.customerName}
+                        </span>
+                        <BeeOutcomeTag tag={item.tag} />
+                      </div>
+                      <p className="text-xs text-text-secondary line-clamp-1 mt-0.5">
+                        {item.reason}
+                      </p>
+                    </div>
+
+                    <div className="flex-shrink-0 flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        disabled={!canCall}
+                        title={!canCall ? callDisabledReason : undefined}
+                        onClick={handleCallNow}
+                        className="h-8 gap-1.5"
+                      >
+                        <Phone className="h-3.5 w-3.5" />
+                        Call now
+                      </Button>
+                      {isManualPendingConfirm && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={resolvingHumanId === item.id}
+                          onClick={handleConfirmManualCall}
+                          className="h-8 gap-1"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {resolvingHumanId === item.id ? 'Saving...' : 'Confirm call'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {needsHumanList.length === 0 && (
+                <div className="text-center py-8 text-xs text-text-secondary">
+                  {isLoading && !metrics
+                    ? 'Loading items...'
+                    : error
+                    ? 'Unable to load human assistance items.'
+                    : 'No active human assistance requests. All calls handled autonomously by Bee!'}
+                </div>
+              )}
+            </div>
+          </div>
+        }
         onFilterCallLogs={(outcome) => {
           setCallsFilters({ agent: 'all', outcome });
           setActiveTab('calls');
         }}
+        onNavigateToLogs={(href) => {
+          if (onNavigate) {
+            onNavigate(href);
+            return;
+          }
+          setActiveTab('calls');
+        }}
+        onOpenSettings={() => setActiveTab('setup')}
       />
 
       {/* Job type responsiveness (Responsiveness matrix + Outcome breakdown) */}
-      <BeeJobTypeResponsivenessCard
-        data={metrics?.jobTypeResponsiveness}
-        calls={calls}
-        isLoading={isLoading && !metrics}
-        dateRange={homeDateRange}
+      <JobTypeResponsiveness
+        data={jobTypeStats}
+        rangeLabel={formatBeeDateRangeLabel(jobTypeRange ?? homeDateRange)}
+        renderRangeControl={(btn) => (
+          <BeeDateRangeChip
+            value={jobTypeRange ?? homeDateRange}
+            onChange={handleJobTypeRangeChange}
+          >
+            {btn}
+          </BeeDateRangeChip>
+        )}
       />
 
-      {/* Row 2: Opportunities by agent & Needs a Human (2 cards per row) */}
+      {/* Row 2: Opportunities by agent */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         <BeeOpportunitiesByAgentCard
           data={metrics?.opportunitiesByAgent}
@@ -545,82 +772,6 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
             setActiveTab('calls');
           }}
         />
-
-        {/* Needs a Human Card */}
-        <div
-          id="needs-human-section"
-          className="p-5 rounded-2xl bg-surface-light border border-border/80 shadow-sm h-[380px] flex flex-col gap-3"
-        >
-          <div className="flex items-center justify-between border-b border-border pb-3 shrink-0">
-            <Heading level={3} scale="sm" className="font-bold flex items-center gap-2 text-text-primary">
-              <Hand className="h-4 w-4 text-danger-strong" />
-              Needs a human
-            </Heading>
-            <span className="text-xs font-bold text-danger-text bg-danger-surface px-2.5 py-0.5 rounded-full border border-danger-border">
-              {isLoading && !metrics ? '...' : metrics ? `${needsHumanList.length} open` : '-'}
-            </span>
-          </div>
-
-          <div className="divide-y divide-border flex-1 min-h-0 overflow-y-auto pr-1">
-            {needsHumanList.map((item) => {
-              const isComplaint = item.tag.toLowerCase().includes('complaint');
-              const isCallback = item.tag.toLowerCase().includes('callback');
-              const borderAccent = isComplaint
-                ? 'border-l-4 border-danger bg-danger-surface/20'
-                : isCallback
-                ? 'border-l-4 border-warning bg-warning-surface/20'
-                : 'border-l-4 border-ai-500 bg-ai-50/20';
-
-              return (
-                <div
-                  key={item.id}
-                  className={`pl-3 py-3 ${borderAccent} flex items-center justify-between gap-3 hover:bg-muted/30 transition rounded-r-xl`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-sm text-text-primary">
-                        {item.customerName}
-                      </span>
-                      <BeeOutcomeTag tag={item.tag} />
-                    </div>
-                    <p className="text-xs text-text-secondary line-clamp-1 mt-0.5">
-                      {item.reason}
-                    </p>
-                  </div>
-
-                  <div className="flex-shrink-0 flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() => showToast(`Calling ${item.customerName} directly from your line…`)}
-                      className="h-8 gap-1.5"
-                    >
-                      <Phone className="h-3.5 w-3.5" />
-                      Call now
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => showToast(`Assigned ${item.customerName} callback ticket to dispatcher.`)}
-                      className="h-8"
-                    >
-                      Assign
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-
-            {needsHumanList.length === 0 && (
-              <div className="text-center py-8 text-xs text-text-secondary">
-                {isLoading && !metrics
-                  ? 'Loading items...'
-                  : error
-                  ? 'Unable to load human assistance items.'
-                  : 'No active human assistance requests. All calls handled autonomously by Bee!'}
-              </div>
-            )}
-          </div>
-        </div>
       </div>
     </div>
   );
