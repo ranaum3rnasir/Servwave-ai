@@ -531,7 +531,6 @@ export async function getBeeCallLogs(req: Request, res: Response) {
       const jobDesc = isTestCall
         ? 'Test Call'
         : metaJobType ||
-          r.queue_item?.job_type ||
           matchedJob?.job_type ||
           matchedJob?.estimate?.job_type ||
           matchedJob?.lead?.job_type ||

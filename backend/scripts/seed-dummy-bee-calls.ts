@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { prisma } from '../src/lib/prisma';
 import { BeeService } from '../src/services/bee/beeService';
+import { getBeeCallLogs } from '../src/controllers/bee.controller';
 
 const DUMMY_PREFIX = '[DUMMY_GRAPH_TEST]';
 
@@ -42,7 +43,6 @@ async function main() {
 
   if (isVerify) {
     const org = '00000000-0000-0000-0000-000000000001';
-    const { getBeeCallLogs } = await import('../src/controllers/bee.controller');
     let ctrlJson: any = null;
     await getBeeCallLogs(
       { user: { organization_id: org, id: 'verify', role: 'ADMIN' }, query: { page: '1', limit: '25' } } as any,
