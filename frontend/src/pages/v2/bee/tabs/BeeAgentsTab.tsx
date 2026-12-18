@@ -247,7 +247,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
     id: 'bxiObU1YDrf7lrFAyV99',
     name: 'Ashley',
     gender: 'Female',
-    accent: 'American · Young & Energetic',
+    accent: 'Young & Energetic',
     description: 'Young, energetic, and engaging female voice',
     previewUrl:
       'https://storage.googleapis.com/eleven-public-prod/database/workspace/15682eb6c1c24fbbafbaf263d560dcff/voices/bxiObU1YDrf7lrFAyV99/53MTM7dRlSHo8IsE5F9z.mp3',
@@ -256,7 +256,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
     id: 'gYGXjks6FzTWwNQ6X7hC',
     name: 'Monique',
     gender: 'Female',
-    accent: 'American · Empathetic & Calm',
+    accent: 'Empathetic & Calm',
     description: 'Calm, empathetic, and nurturing conversational female voice',
     previewUrl:
       'https://storage.googleapis.com/eleven-public-prod/database/workspace/a81b7e9e88e04fb98dfa6b89671d2b67/voices/gYGXjks6FzTWwNQ6X7hC/EhiqACnKZJIvhLzfUGMA.mp3',
@@ -265,7 +265,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
     id: 'EzYPtQ0Q95D22ZYQsPLX',
     name: 'Hope',
     gender: 'Female',
-    accent: 'American · Natural & Relatable',
+    accent: 'Natural & Relatable',
     description: 'Effortlessly natural, professional, and refreshingly human agent voice',
     previewUrl:
       'https://storage.googleapis.com/eleven-public-prod/database/workspace/e219aba9bd7442daa87c084f511be4f3/voices/EzYPtQ0Q95D22ZYQsPLX/lwGHr3yG0Y2jE92hzlua.mp3',
@@ -276,7 +276,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
     id: 'eVbXsk380msCd98VvvmQ',
     name: 'Brady',
     gender: 'Male',
-    accent: 'American · Warm & Engaging',
+    accent: 'Warm & Engaging',
     description: 'Clear, encouraging, and confident male voice with easy warmth',
     previewUrl:
       'https://api.us.elevenlabs.io/v1/voices/eVbXsk380msCd98VvvmQ/previews/audio?payload=eyJ2b2ljZV9zb3VyY2UiOiJjdXN0b20iLCJ3b3Jrc3BhY2VfaWQiOiI1MTRkOTRlOTI0MWM0OGU4Yjc5MDUzNzU3MjljNDM2ZiIsImZpbGVuYW1lIjoiSHhjaXFOb3R0ZjNLMEs0MUtubVcubXAzIiwidGltZXN0YW1wIjoxNzk2MDQwMDAwMDAwMDAwfQ%3D%3D',
@@ -285,7 +285,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
     id: '8GmsjNWRZ3Rk8VmRpvBZ',
     name: 'Daniel',
     gender: 'Male',
-    accent: 'American · Warm & Confident',
+    accent: 'Warm & Confident',
     description: 'Warm, confident, and compelling baritone with clear articulation',
     previewUrl:
       'https://storage.googleapis.com/eleven-public-prod/database/workspace/77c87c6612e1409888fc6cfe07c0b8b9/voices/8GmsjNWRZ3Rk8VmRpvBZ/eEtpKIchcT1v3m5g3xwX.mp3',
@@ -294,7 +294,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
     id: 'UL7YtIO1odGIVqCrjI0U',
     name: 'Rich',
     gender: 'Male',
-    accent: 'American · Casual & Natural',
+    accent: 'Casual & Natural',
     description: 'Casual, natural young adult voice ideal for conversational support',
     previewUrl:
       'https://storage.googleapis.com/eleven-public-prod/database/user/0hzwBFRkRZgXwjO0ke22KFczxRB2/voices/UL7YtIO1odGIVqCrjI0U/QbkTVAfj23ffwdhinQ6d.mp3',
