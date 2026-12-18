@@ -7,7 +7,6 @@ import {
   BeeUsage,
   BeeUsageLedgerEntry,
   MinutePack,
-  PlanOption,
   UsageHistoryCycle,
 } from '@/lib/bee/beeUsageConfig';
 import { useAuthStore } from '@/stores/auth.store';
@@ -15,21 +14,12 @@ import { isBeeAdminUser } from '@/lib/useIsBeeAllowed';
 
 export const BEE_USAGE_QUERY_KEY = ['bee', 'usage'] as const;
 export const BEE_USAGE_PACKS_KEY = ['bee', 'usage', 'packs'] as const;
-export const BEE_USAGE_PLANS_KEY = ['bee', 'usage', 'plans'] as const;
 export const BEE_USAGE_HISTORY_KEY = ['bee', 'usage', 'history'] as const;
 export const BEE_USAGE_LEDGER_KEY = ['bee', 'usage', 'ledger'] as const;
 
 export interface LiveBeeUsageResponse extends BeeUsage {
   canDial?: boolean;
   canDialReason?: string;
-  plans?: Array<{
-    id: string;
-    name: string;
-    tier: number;
-    includedMinutes: number;
-    priceLabel: string;
-    isCurrent: boolean;
-  }>;
 }
 
 function resolveCanManage(): boolean {
@@ -52,27 +42,6 @@ export const beeUsageService = {
 
   async getMinutePacks(): Promise<MinutePack[]> {
     return BEE_USAGE_CONFIG.packs.map((p) => ({ ...p }));
-  },
-
-  async getPlans(): Promise<PlanOption[]> {
-    const usage = await this.getUsage();
-    if (Array.isArray(usage.plans) && usage.plans.length > 0) {
-      return usage.plans.map((p) => ({
-        name: p.name,
-        tier: p.tier,
-        includedMinutes: p.includedMinutes,
-        priceLabel: p.priceLabel,
-        isCurrent: p.isCurrent,
-      }));
-    }
-    const currentTier = usage.plan.tier;
-    return BEE_USAGE_CONFIG.planDefinitions.map((p) => ({
-      name: p.name,
-      tier: p.tier,
-      includedMinutes: p.tier * BEE_USAGE_CONFIG.minutesPerTier,
-      priceLabel: p.priceLabel,
-      isCurrent: p.tier === currentTier,
-    }));
   },
 
   async getLedger(limit: number = 50): Promise<BeeUsageLedgerEntry[]> {
@@ -163,13 +132,6 @@ export function useBeeMinutePacksQuery() {
   return useQuery({
     queryKey: BEE_USAGE_PACKS_KEY,
     queryFn: () => beeUsageService.getMinutePacks(),
-  });
-}
-
-export function useBeePlansQuery() {
-  return useQuery({
-    queryKey: BEE_USAGE_PLANS_KEY,
-    queryFn: () => beeUsageService.getPlans(),
   });
 }
 

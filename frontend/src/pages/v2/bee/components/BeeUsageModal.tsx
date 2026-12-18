@@ -1,13 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
-  BEE_USAGE_COLORS,
   BEE_USAGE_CONFIG,
   BEE_USAGE_COPY,
   BeeUsage,
   MinutePack,
-  PlanOption,
-  UsageHistoryCycle,
   computeUsageCalculations,
   formatCurrency,
   formatMinutes,
@@ -15,7 +11,6 @@ import {
   isBeeUsagePaused,
 } from '@/lib/bee/beeUsageConfig';
 import {
-  useBeeUsageLedgerQuery,
   usePurchaseBeePackMutation,
   useUpdateBeePaygMutation,
 } from '@/lib/api/beeUsage';
@@ -34,7 +29,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/ui-kit/components/ui/sonner';
 import { cn } from '@/lib/utils';
 
-type UsageTabKey = 'buy' | 'payg' | 'plan';
+type UsageTabKey = 'buy' | 'payg';
 
 const LAST_TAB_STORAGE_KEY = 'servwave_bee_usage_last_tab';
 
@@ -42,7 +37,7 @@ function readInitialTab(paused: boolean): UsageTabKey {
   if (paused) return 'payg';
   try {
     const saved = sessionStorage.getItem(LAST_TAB_STORAGE_KEY);
-    if (saved === 'buy' || saved === 'payg' || saved === 'plan') {
+    if (saved === 'buy' || saved === 'payg') {
       return saved;
     }
   } catch {
@@ -56,8 +51,6 @@ interface BeeUsageModalProps {
   onOpenChange: (open: boolean) => void;
   usage: BeeUsage;
   packs: MinutePack[];
-  plans: PlanOption[];
-  history: UsageHistoryCycle[];
 }
 
 export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
@@ -65,13 +58,9 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   onOpenChange,
   usage,
   packs,
-  plans,
-  history,
 }) => {
-  const navigate = useNavigate();
   const purchaseMutation = usePurchaseBeePackMutation();
   const updatePaygMutation = useUpdateBeePaygMutation();
-  const { data: ledgerEntries = [] } = useBeeUsageLedgerQuery(25);
 
   const paused = isBeeUsagePaused(usage.status);
   const canManage = usage.canManage;
@@ -104,7 +93,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   };
 
   const handleTabChange = (val: string) => {
-    if (val === 'buy' || val === 'payg' || val === 'plan') {
+    if (val === 'buy' || val === 'payg') {
       setTab(val);
       setConfirmingPack(null);
       setActionError(null);
@@ -136,19 +125,6 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   const capTooLow = paygOn && capAmount < BEE_USAGE_CONFIG.minCustomCap;
   const paygChanged =
     paygOn !== usage.payg.enabled || (paygOn && capAmount !== usage.payg.capAmount);
-
-  const boughtExtraTwoCyclesInRow = useMemo(() => {
-    let streak = 0;
-    for (const h of history) {
-      if (h.boughtExtraMinutes) {
-        streak += 1;
-        if (streak >= 2) return true;
-      } else {
-        streak = 0;
-      }
-    }
-    return false;
-  }, [history]);
 
   const handleConfirmPurchase = async () => {
     if (!confirmingPack) return;
@@ -193,7 +169,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
             {BEE_USAGE_COPY.windowTitle}
           </DialogTitle>
           <DialogDescription className="text-[13px] text-text-secondary">
-            {usage.plan.name} plan · cycle {usage.cycle.start} – {usage.cycle.end} · resets in{' '}
+            Cycle {usage.cycle.start} – {usage.cycle.end} · resets in{' '}
             {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'}
           </DialogDescription>
         </DialogHeader>
@@ -213,65 +189,45 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
             {calc.planRemaining > 0 && (
               <div
                 data-testid="modal-bar-plan-remaining"
-                style={{ width: `${planLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.plan }}
+                style={{ width: `${planLeftPct}%`, backgroundColor: '#16A34A' }}
               />
             )}
             {calc.extraTotal > 0 && calc.extraRemaining > 0 && (
               <div
                 data-testid="modal-bar-extra-remaining"
-                style={{ width: `${extraLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.extra }}
+                style={{ width: `${extraLeftPct}%`, backgroundColor: '#16A34A' }}
               />
             )}
             {calc.planUsed > 0 && (
               <div
                 data-testid="modal-bar-plan-used"
-                style={{ width: `${planUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.planUsed }}
+                style={{ width: `${planUsedPct}%`, backgroundColor: '#E2E8F0' }}
               />
             )}
             {calc.extraTotal > 0 && calc.extraUsed > 0 && (
               <div
                 data-testid="modal-bar-extra-used"
-                style={{ width: `${extraUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.extraUsed }}
+                style={{ width: `${extraUsedPct}%`, backgroundColor: '#E2E8F0' }}
               />
             )}
           </div>
           <div className="flex flex-wrap gap-4 text-xs text-text-primary">
-            <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-plan-used">
+            <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-used">
               <span
                 aria-hidden="true"
                 className="size-2.5 rounded-[3px]"
-                style={{ backgroundColor: BEE_USAGE_COLORS.planUsed }}
+                style={{ backgroundColor: '#CBD5E1' }}
               />
-              Plan used {formatMinutes(calc.planUsed)}
+              Used {formatMinutes(calc.planUsed + calc.extraUsed)}
             </span>
-            <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-plan-left">
+            <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-left">
               <span
                 aria-hidden="true"
                 className="size-2.5 rounded-[3px]"
-                style={{ backgroundColor: BEE_USAGE_COLORS.plan }}
+                style={{ backgroundColor: '#16A34A' }}
               />
-              Plan left {formatMinutes(calc.planRemaining)} of {formatMinutes(calc.planTotal)}
+              Left {formatMinutes(availableNow)} of {formatMinutes(calc.prepaidTotal)}
             </span>
-            {calc.extraTotal > 0 && calc.extraUsed > 0 && (
-              <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-extra-used">
-                <span
-                  aria-hidden="true"
-                  className="size-2.5 rounded-[3px]"
-                  style={{ backgroundColor: BEE_USAGE_COLORS.extraUsed }}
-                />
-                Extra used {formatMinutes(calc.extraUsed)}
-              </span>
-            )}
-            {calc.extraTotal > 0 && (
-              <span className="inline-flex items-center gap-1.5" data-testid="modal-legend-extra-left">
-                <span
-                  aria-hidden="true"
-                  className="size-2.5 rounded-[3px]"
-                  style={{ backgroundColor: BEE_USAGE_COLORS.extra }}
-                />
-                Extra left {formatMinutes(calc.extraRemaining)} of {formatMinutes(calc.extraTotal)}
-              </span>
-            )}
           </div>
         </div>
 
@@ -289,12 +245,6 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
               className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#0F3D3E] data-[state=active]:text-[#0F3D3E] data-[state=active]:shadow-none px-3.5 py-2.5 text-sm font-semibold"
             >
               Pay-as-you-go &amp; cap
-            </TabsTrigger>
-            <TabsTrigger
-              value="plan"
-              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#0F3D3E] data-[state=active]:text-[#0F3D3E] data-[state=active]:shadow-none px-3.5 py-2.5 text-sm font-semibold"
-            >
-              Your plan
             </TabsTrigger>
           </TabsList>
 
@@ -604,100 +554,6 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                 </div>
               </div>
             </TabsContent>
-
-            {/* TAB 3: YOUR PLAN */}
-            <TabsContent value="plan" className="mt-0 space-y-4">
-              <div>
-                <h3 className="text-[15px] font-semibold text-text-primary m-0">
-                  {BEE_USAGE_COPY.planHeading}
-                </h3>
-                <p className="text-[13px] text-text-secondary mt-1 mb-0">
-                  {BEE_USAGE_COPY.planSubheading}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {plans.map((p) => (
-                  <div
-                    key={p.tier}
-                    className={cn(
-                      'p-4 rounded-xl border-2 flex flex-col gap-1',
-                      p.isCurrent ? 'border-[#0F3D3E] bg-[#F8FAFA]' : 'border-border bg-white'
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <strong className="text-sm font-bold text-text-primary">{p.name}</strong>
-                      {p.isCurrent && (
-                        <span className="text-[11px] font-semibold text-[#0F766E]">
-                          Current plan
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xl font-bold text-text-primary">
-                      {formatMinutes(p.includedMinutes)} min / month
-                    </span>
-                    <span className="text-[13px] text-text-secondary">{p.priceLabel}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="rounded-[10px] bg-[#F8FAFA] px-3.5 py-3 text-[13px] text-text-primary space-y-1">
-                {history.length > 0 ? (
-                  <p className="m-0">
-                    Current cycle usage:{' '}
-                    {history.map((h) => `${formatMinutes(h.usedMinutes)} min`).join(', ')}
-                  </p>
-                ) : (
-                  <p className="m-0 text-text-secondary">No cycle usage recorded yet.</p>
-                )}
-                {boughtExtraTwoCyclesInRow && (
-                  <p className="m-0 text-text-secondary">{BEE_USAGE_COPY.repeatExtraHint}</p>
-                )}
-              </div>
-
-              {/* Usage Ledger */}
-              <div className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-text-secondary m-0">
-                  Recent usage &amp; minute ledger
-                </h4>
-                {ledgerEntries.length === 0 ? (
-                  <p className="text-xs text-text-secondary m-0">
-                    No minute ledger entries recorded yet.
-                  </p>
-                ) : (
-                  <div className="border border-border rounded-xl overflow-hidden divide-y divide-border max-h-48 overflow-y-auto">
-                    {ledgerEntries.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="px-3 py-2 flex items-center justify-between gap-3 text-xs bg-white"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-text-primary truncate">
-                            {entry.customerName
-                              ? `${entry.customerName} (${entry.type})`
-                              : entry.reason || entry.type}
-                          </div>
-                          <div className="text-[11px] text-text-secondary">
-                            {new Date(entry.createdAt).toLocaleString()} · {entry.bucket}
-                          </div>
-                        </div>
-                        <span
-                          className={`font-semibold tabular-nums shrink-0 ${
-                            entry.minutesDelta > 0
-                              ? 'text-[#15803D]'
-                              : entry.minutesDelta < 0
-                              ? 'text-text-primary'
-                              : 'text-text-secondary'
-                          }`}
-                        >
-                          {entry.minutesDelta > 0 ? `+${entry.minutesDelta}` : entry.minutesDelta} min
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </TabsContent>
           </div>
         </Tabs>
 
@@ -705,11 +561,9 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
           <small className="text-xs text-text-secondary">
             {!canManage
               ? BEE_USAGE_COPY.nonAdminFooter
-              : tab === 'buy'
-              ? ''
               : tab === 'payg'
               ? 'Changes apply right away'
-              : 'Plan changes are made on the plan & billing page'}
+              : ''}
           </small>
 
           <div className="flex items-center gap-2">
@@ -743,19 +597,6 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                 className="bg-[#0F3D3E] hover:bg-[#0F766E] text-white"
               >
                 {updatePaygMutation.isPending ? 'Saving...' : 'Save'}
-              </Button>
-            )}
-
-            {tab === 'plan' && (
-              <Button
-                type="button"
-                onClick={() => {
-                  onOpenChange(false);
-                  navigate('/settings/payments');
-                }}
-                className="bg-[#0F3D3E] hover:bg-[#0F766E] text-white"
-              >
-                Go to plan &amp; billing
               </Button>
             )}
           </div>

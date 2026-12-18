@@ -26,6 +26,8 @@ interface BeeState {
 
   // Global loading
   isLoading: boolean;
+  isLoadingAgents: boolean;
+  hasLoadedAgents: boolean;
   error: string | null;
 
   // Home
@@ -117,6 +119,8 @@ export const useBeeStore = create<BeeState>()(
       setActiveTab: (tab) => set({ activeTab: tab }),
 
       isLoading: false,
+      isLoadingAgents: false,
+      hasLoadedAgents: false,
       error: null,
       setupDone: [0, 0, 0, 0, 0, 0, 0],
       setSetupDone: (done) => set({ setupDone: done }),
@@ -361,7 +365,8 @@ export const useBeeStore = create<BeeState>()(
   masterPromptTemplate: '',
   loadAgents: async () => {
     try {
-      if (get().agents.length === 0) set({ isLoading: true, error: null });
+      if (get().agents.length === 0) set({ isLoading: true, isLoadingAgents: true, error: null });
+      else set({ isLoadingAgents: true });
       const res = await beeApi.getAgents();
       set({
         agents: res.agents || [],
@@ -371,9 +376,16 @@ export const useBeeStore = create<BeeState>()(
         agentLimit: res.agentLimit ?? 5,
         masterPromptTemplate: res.masterPromptTemplate || '',
         isLoading: false,
+        isLoadingAgents: false,
+        hasLoadedAgents: true,
       });
     } catch (err: any) {
-      set({ error: err.message || 'Failed to load agents', isLoading: false });
+      set({
+        error: err.message || 'Failed to load agents',
+        isLoading: false,
+        isLoadingAgents: false,
+        hasLoadedAgents: true,
+      });
     }
   },
   createAgent: async (data) => {
@@ -657,6 +669,8 @@ registerStoreReset(() => {
     settings: null,
     setupDone: [0, 0, 0, 0, 0, 0, 0],
     isLoading: false,
+    isLoadingAgents: false,
+    hasLoadedAgents: false,
     error: null,
   });
 });

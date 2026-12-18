@@ -417,7 +417,7 @@ function DetailPanel({
         )}
       </div>
 
-      <div className="mt-3 grid grid-cols-1 gap-6 md:grid-cols-3 md:items-start">
+      <div className="mt-3 grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.75fr)] md:items-start">
         {/* 1. Stat tiles */}
         <div className="grid grid-cols-3 gap-2.5">
           <div className="rounded-lg bg-[#F8FAFC] dark:bg-muted/40 px-3 py-2">
@@ -445,7 +445,15 @@ function DetailPanel({
           {jobOutcomes.length === 0 ? (
             <span className="text-xs text-text-secondary">No answered call outcomes recorded.</span>
           ) : (
-            <div className={jobOutcomes.length > 4 ? "grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2" : "space-y-1.5"}>
+            <div
+              className={
+                jobOutcomes.length > 4
+                  ? "grid grid-cols-1 gap-x-8 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3"
+                  : jobOutcomes.length > 2
+                  ? "grid grid-cols-1 gap-x-8 gap-y-1.5 sm:grid-cols-2"
+                  : "space-y-1.5"
+              }
+            >
               {jobOutcomes.map((o) => (
                 <div key={o.key} className="flex items-center justify-between gap-2 text-[13px]">
                   <span className="flex min-w-0 items-center gap-2 text-text-primary">
@@ -460,9 +468,6 @@ function DetailPanel({
             </div>
           )}
         </div>
-
-        {/* 3. Quadrant recommendation */}
-        <p className="text-xs leading-relaxed text-text-secondary">{q.recommendation}</p>
       </div>
     </div>
   );

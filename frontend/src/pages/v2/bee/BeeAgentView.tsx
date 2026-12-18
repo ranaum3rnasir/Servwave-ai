@@ -13,8 +13,6 @@ import { BeeCallDrawer } from './components/BeeCallDrawer';
 import { BeeUsageModal } from './components/BeeUsageModal';
 import {
   useBeeMinutePacksQuery,
-  useBeePlansQuery,
-  useBeeUsageHistoryQuery,
   useBeeUsageQuery,
 } from '@/lib/api/beeUsage';
 import { computeGaugeMetrics, getStatusPresentation, isBeeUsagePaused } from '@/lib/bee/beeUsageConfig';
@@ -95,8 +93,6 @@ export const BeeAgentView: React.FC = () => {
       ? rawBeeUsage
       : undefined;
   const { data: minutePacks = [] } = useBeeMinutePacksQuery();
-  const { data: planOptions = [] } = useBeePlansQuery();
-  const { data: usageHistory = [] } = useBeeUsageHistoryQuery(3);
   const isUsagePaused = beeUsage ? isBeeUsagePaused(beeUsage.status) : false;
   const usageBannerText = beeUsage ? getStatusPresentation(beeUsage).bannerText : undefined;
 
@@ -462,8 +458,6 @@ export const BeeAgentView: React.FC = () => {
           onOpenChange={setIsUsageModalOpen}
           usage={beeUsage}
           packs={minutePacks}
-          plans={planOptions}
-          history={usageHistory}
         />
       )}
     </div>

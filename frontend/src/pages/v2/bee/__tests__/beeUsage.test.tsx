@@ -88,18 +88,6 @@ const BEE_USAGE_FIXTURES: Record<BeeUsageStatus, BeeUsage> = {
   paused_cap_reached: makeTestUsage({ status: 'paused_cap_reached', statusSince: 'Dec 9', plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 }, extra: { availableMinutes: 0, usedThisCycleMinutes: 150 }, payg: { enabled: true, ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute, capAmount: 50, spentAmount: 50, minutesLeftUnderCap: 0, billedMinutes: 334, callsCount: 162, startedOn: 'Dec 1' }, queuedCalls: 38, projection: { projectedMinutes: 1084, capReachedOn: 'Dec 9' } }),
 };
 
-const TEST_PLANS: PlanOption[] = BEE_USAGE_CONFIG.planDefinitions.map((p) => ({
-  name: p.name,
-  tier: p.tier,
-  includedMinutes: p.tier * BEE_USAGE_CONFIG.minutesPerTier,
-  priceLabel: p.priceLabel,
-  isCurrent: p.tier === 3,
-}));
-
-const TEST_HISTORY: UsageHistoryCycle[] = [
-  { cycleStart: 'Current cycle', usedMinutes: 297, boughtExtraMinutes: false },
-];
-
 vi.mock('@/ui-kit/components/ui/sonner', () => ({
   toast: {
     success: vi.fn(),
@@ -295,8 +283,6 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
   describe('BeeUsageModal bar rules, cap validation & admin vs non-admin', () => {
     it('hides extra segment and legend in Minutes available now bar when no extra minutes were bought', async () => {
       const usage = BEE_USAGE_FIXTURES.on_pace;
-      const plans = await beeUsageService.getPlans();
-      const history = await beeUsageService.getUsageHistory(3);
 
       renderWithProviders(
         <BeeUsageModal
@@ -304,8 +290,6 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
           onOpenChange={vi.fn()}
           usage={usage}
           packs={BEE_USAGE_CONFIG.packs}
-          plans={plans}
-          history={history}
         />
       );
 
@@ -318,8 +302,6 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
 
     it('validates cap < spentAmount and disables Save', async () => {
       const usage = BEE_USAGE_FIXTURES.billing_per_minute;
-      const plans = await beeUsageService.getPlans();
-      const history = await beeUsageService.getUsageHistory(3);
 
       renderWithProviders(
         <BeeUsageModal
@@ -327,8 +309,6 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
           onOpenChange={vi.fn()}
           usage={usage}
           packs={BEE_USAGE_CONFIG.packs}
-          plans={plans}
-          history={history}
         />
       );
 
@@ -363,8 +343,6 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
           onOpenChange={vi.fn()}
           usage={nonAdminUsage}
           packs={BEE_USAGE_CONFIG.packs}
-          plans={TEST_PLANS}
-          history={TEST_HISTORY}
         />
       );
 
@@ -384,8 +362,6 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
           onOpenChange={vi.fn()}
           usage={usage}
           packs={BEE_USAGE_CONFIG.packs}
-          plans={TEST_PLANS}
-          history={TEST_HISTORY}
         />
       );
 
