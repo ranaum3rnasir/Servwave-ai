@@ -6,7 +6,9 @@ import { logger } from '../lib/logger';
 import { formatPhoneDisplay } from '../lib/phone-format';
 import { getRequestOrgTimezone } from '../lib/timezone';
 import { BeeService } from '../services/bee/beeService';
+import { BeeMinutesService } from '../services/bee/beeMinutesService';
 import { BeeVoiceAdapter, BEE_MASTER_PROMPT_TEMPLATE } from '../services/bee/beeVoiceAdapter';
+import { synthesizeElevenLabsPreview } from '../services/bee/toneVoiceConfig';
 
 // ─── 1. Home / Metrics ────────────────────────────────────────────────────────
 
@@ -1042,7 +1044,8 @@ export async function getBeeQueue(req: Request, res: Response) {
             ? screenedEnriched.filter((item: any) => item.status === 'archived')
             : screenedEnriched.filter((item: any) => item.status === status);
 
-    res.json({ ok: true, items });
+    const dialGate = await BeeMinutesService.canDial(user.organization_id);
+    res.json({ ok: true, items, canDial: dialGate.canDial, canDialReason: dialGate.reason });
   } catch (err: any) {
     logger.error('Failed to get Bee queue items:', err);
     res.status(500).json({ error: 'Failed to retrieve queue items' });
@@ -1063,6 +1066,17 @@ export async function triggerCallNow(req: Request, res: Response) {
 
     if (!rawQueueItem) {
       return res.status(404).json({ error: 'Queue item not found' });
+    }
+
+    const dialGate = await BeeMinutesService.canDial(user.organization_id);
+    if (!dialGate.canDial) {
+      await prisma.beeQueueItem
+        .update({
+          where: { id: queueItemId },
+          data: { skip_reason: dialGate.reason },
+        })
+        .catch(() => {});
+      return res.status(402).json({ ok: false, error: dialGate.reason });
     }
 
     // Run independent lookups in parallel: job context enrichment, DNC check, warranty plans
@@ -2462,6 +2476,139 @@ export async function resolveNeedsHumanCall(req: Request, res: Response) {
   } catch (err: any) {
     logger.error('Failed to resolve needs-human item:', err);
     res.status(500).json({ ok: false, error: err?.message || 'Failed to resolve needs-human item' });
+  }
+}
+
+const previewVoiceSchema = z.object({
+  voiceId: z.string().trim().min(1).max(120),
+  tone: z.string().trim().max(200).optional(),
+  personaName: z.string().trim().max(120).optional(),
+  companyName: z.string().trim().max(200).optional(),
+});
+
+export async function previewBeeVoice(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const parsed = previewVoiceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'voiceId is required' });
+    }
+
+    let companyName = parsed.data.companyName;
+    if (!companyName) {
+      const org = await prisma.organization.findUnique({
+        where: { id: user.organization_id },
+        select: { name: true },
+      });
+      companyName = org?.name || 'our team';
+    }
+
+    const result = await synthesizeElevenLabsPreview({
+      voiceId: parsed.data.voiceId,
+      tone: parsed.data.tone,
+      personaName: parsed.data.personaName,
+      companyName,
+    });
+
+    if (result.ok) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.send(result.audio);
+    }
+
+    return res.json({
+      ok: false,
+      fallback: true,
+      previewText: result.previewText,
+      voiceSettings: result.voiceSettings,
+      reason: result.reason,
+    });
+  } catch (err: any) {
+    logger.error('Failed to preview Bee voice:', err);
+    res.status(500).json({ ok: false, error: err?.message || 'Failed to preview voice' });
+  }
+}
+
+export async function getBeeUsage(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const canManage = ['ADMIN', 'OWNER'].includes(String(user.role || '').toUpperCase());
+    const usage = await BeeMinutesService.getUsageSummary(user.organization_id, canManage);
+    res.json({ ok: true, usage });
+  } catch (err: any) {
+    logger.error('Failed to get Bee usage:', err);
+    res.status(500).json({ ok: false, error: 'Failed to retrieve Bee usage' });
+  }
+}
+
+export async function getBeeUsageLedger(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const limit = Number(req.query.limit || 50);
+    const entries = await BeeMinutesService.getLedger(user.organization_id, Number.isFinite(limit) ? limit : 50);
+    res.json({ ok: true, entries });
+  } catch (err: any) {
+    logger.error('Failed to get Bee usage ledger:', err);
+    res.status(500).json({ ok: false, error: 'Failed to retrieve Bee usage ledger' });
+  }
+}
+
+const updatePaygSchema = z.object({
+  enabled: z.boolean(),
+  capAmount: z.number().min(0).nullable().optional(),
+  ratePerMinute: z.number().positive().optional(),
+});
+
+export async function updateBeePayg(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const parsed = updatePaygSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Invalid PAYG settings' });
+    }
+    const capCents =
+      parsed.data.enabled && parsed.data.capAmount !== null && parsed.data.capAmount !== undefined
+        ? Math.round(parsed.data.capAmount * 100)
+        : null;
+    const rateCents =
+      parsed.data.ratePerMinute !== undefined ? Math.round(parsed.data.ratePerMinute * 100) : undefined;
+
+    await BeeMinutesService.updatePaygSettings(
+      user.organization_id,
+      `user:${user.email || user.id}`,
+      { enabled: parsed.data.enabled, capCents, rateCents }
+    );
+    const usage = await BeeMinutesService.getUsageSummary(user.organization_id, true);
+    res.json({ ok: true, usage });
+  } catch (err: any) {
+    logger.error('Failed to update Bee PAYG settings:', err);
+    res.status(400).json({ ok: false, error: err?.message || 'Failed to update PAYG settings' });
+  }
+}
+
+const requestPackSchema = z.object({
+  packId: z.string().trim().min(1).max(64),
+  minutes: z.number().int().positive().optional(),
+});
+
+export async function requestBeeMinutePack(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const parsed = requestPackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'packId is required' });
+    }
+    logger.info(
+      `[BeeMinutes] Org ${user.organization_id} user ${user.email || user.id} requested minute pack ${parsed.data.packId}`
+    );
+    res.json({
+      ok: true,
+      requested: true,
+      message: 'Minute pack request recorded. An administrator will apply the minutes via CLI.',
+    });
+  } catch (err: any) {
+    logger.error('Failed to request Bee minute pack:', err);
+    res.status(500).json({ ok: false, error: 'Failed to submit minute pack request' });
   }
 }
 

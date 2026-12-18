@@ -17,7 +17,7 @@ import {
   useBeeUsageHistoryQuery,
   useBeeUsageQuery,
 } from '@/lib/api/beeUsage';
-import { getStatusPresentation, isBeeUsagePaused } from '@/lib/bee/beeUsageConfig';
+import { computeGaugeMetrics, getStatusPresentation, isBeeUsagePaused } from '@/lib/bee/beeUsageConfig';
 import {
   LayoutDashboard,
   PhoneCall,
@@ -85,7 +85,15 @@ export const BeeAgentView: React.FC = () => {
   const [isDeactivateModalOpen, setIsDeactivateModalOpen] = useState(false);
   const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
 
-  const { data: beeUsage } = useBeeUsageQuery();
+  const { data: rawBeeUsage, isError: isUsageError } = useBeeUsageQuery();
+  const beeUsage =
+    rawBeeUsage &&
+    rawBeeUsage.plan &&
+    rawBeeUsage.cycle &&
+    rawBeeUsage.payg &&
+    rawBeeUsage.extra
+      ? rawBeeUsage
+      : undefined;
   const { data: minutePacks = [] } = useBeeMinutePacksQuery();
   const { data: planOptions = [] } = useBeePlansQuery();
   const { data: usageHistory = [] } = useBeeUsageHistoryQuery(3);
@@ -182,8 +190,8 @@ export const BeeAgentView: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Status & Actions (Spider-style Active / Not active mechanism) */}
-        <div className="shrink-0 flex items-center self-start sm:self-auto">
+        {/* Right Status & Actions + Compact Bee Minutes Meter */}
+        <div className="shrink-0 flex flex-col items-start sm:items-end gap-2 w-full sm:w-auto">
           {agentStatus.status === 'loading' ? (
             <Skeleton className="h-9 w-36 rounded-xl" />
           ) : agentStatus.status === 'unknown' ? null : isLive && deactivateControl.setActive ? (
@@ -233,6 +241,62 @@ export const BeeAgentView: React.FC = () => {
               <AgentStatusChip state={isLive ? 'active' : 'not_active'} />
             </div>
           )}
+
+          {/* Compact Bee minutes meter */}
+          {(() => {
+            if (!beeUsage) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => setIsUsageModalOpen(true)}
+                  aria-label="Bee minutes: loading details. Open details"
+                  className="w-full sm:w-[300px] rounded-[12px] border border-[#EAECF0] bg-white p-3 text-left transition-all hover:border-[#9FB8B3] hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F3D3E]/40 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-[13px] font-medium text-[#475467]">Bee minutes</span>
+                    {isUsageError ? (
+                      <span className="text-[12px] text-[#667085]">Unavailable</span>
+                    ) : (
+                      <Skeleton className="h-4 w-24" />
+                    )}
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[#EEF0F2] overflow-hidden" />
+                </button>
+              );
+            }
+            const gauge = computeGaugeMetrics(beeUsage);
+            const left = gauge.planLeft;
+            const total = gauge.includedMinutes;
+            const bulk = gauge.extraLeft;
+            const ratio = total > 0 ? Math.min(1, Math.max(0, left / total)) : 0;
+            const fillColor =
+              left <= 0 && bulk <= 0 ? '#DC2626' : ratio < 0.2 ? '#D97706' : '#16A34A';
+            return (
+              <button
+                type="button"
+                onClick={() => setIsUsageModalOpen(true)}
+                aria-label={`Bee minutes: ${left} of ${total} minutes left. Open details`}
+                className="w-full sm:w-[300px] rounded-[12px] border border-[#EAECF0] bg-white p-3 text-left transition-all hover:border-[#9FB8B3] hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F3D3E]/40 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[13px] font-medium text-[#475467]">Bee minutes</span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <span className="text-[15px] font-bold text-[#101828]">{left}</span>
+                    <span className="text-[13px] text-[#667085]">
+                      / {total} left{bulk > 0 ? ` (+${bulk})` : ''}
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-[#98A2B3] shrink-0" />
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-[#EEF0F2] overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${ratio * 100}%`, backgroundColor: fillColor }}
+                  />
+                </div>
+              </button>
+            );
+          })()}
         </div>
       </div>
 
@@ -315,15 +379,17 @@ export const BeeAgentView: React.FC = () => {
         </div>
       )}
 
-      {/* Paused usage banner shown across every Bee tab */}
-      {isUsagePaused && usageBannerText && (
+      {/* Paused or 80% usage warning banner shown across every Bee tab */}
+      {isUsagePaused && usageBannerText ? (
         <div
           role="alert"
           className="p-3 bg-[#FEE2E2] border border-[#FECACA] text-[#7F1D1D] text-xs rounded-xl flex items-center justify-between gap-3 flex-wrap"
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span className="font-medium">{usageBannerText}</span>
+            <span className="font-medium">
+              Out of minutes — Bee paused. {usageBannerText}
+            </span>
           </div>
           <Button
             type="button"
@@ -335,7 +401,30 @@ export const BeeAgentView: React.FC = () => {
             {beeUsage?.canManage ? 'Resume Bee' : 'View usage details'}
           </Button>
         </div>
-      )}
+      ) : beeUsage && beeUsage.plan.includedMinutes > 0 && beeUsage.plan.usedMinutes / beeUsage.plan.includedMinutes >= 0.8 ? (
+        <div
+          role="status"
+          className="p-3 bg-[#FEF3C7] border border-[#FDE68A] text-[#78350F] text-xs rounded-xl flex items-center justify-between gap-3 flex-wrap"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="font-medium">
+              {beeUsage.plan.usedMinutes >= beeUsage.plan.includedMinutes
+                ? '100% of monthly plan minutes used.'
+                : '80%+ of monthly plan minutes used.'}
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setIsUsageModalOpen(true)}
+            className="h-7 px-2.5 text-xs border-[#FCD34D] bg-white text-[#78350F] hover:bg-amber-50"
+          >
+            View minutes
+          </Button>
+        </div>
+      ) : null}
 
       {/* Tab Panels */}
       <div className="pt-2">

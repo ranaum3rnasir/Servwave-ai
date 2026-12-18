@@ -341,7 +341,7 @@ export const UpcomingExpiringWarrantiesCard: React.FC<UpcomingExpiringWarranties
                   domain={[0, (dataMax: number) => Math.max(1, Math.ceil(dataMax * 1.2))]}
                 />
                 <Tooltip
-                  cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                  cursor={false}
                   wrapperStyle={{ zIndex: 30, pointerEvents: 'none' }}
                   content={({ active, payload }) => {
                     if (!active || !payload || payload.length === 0) return null;

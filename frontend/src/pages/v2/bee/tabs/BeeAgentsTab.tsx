@@ -41,6 +41,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Info,
+  Loader2,
 } from 'lucide-react';
 import {
   JOB_DYNAMIC_VARIABLES,
@@ -325,48 +326,6 @@ const TONE_OPTIONS = [
   },
 ];
 
-const DEFAULT_MOCK_AGENTS: BeeAgentItem[] = [
-  {
-    id: 'mock-agent-doors',
-    name: 'Warranty - Doors',
-    persona_name: 'Rachel',
-    voice_id: '21m00Tcm4TlvDq8ikWAM',
-    trade_focus: 'Doors & Entry Systems',
-    trigger_days_before: 30,
-    eligible_job_types: ['Installation', 'Service'],
-    language: 'English',
-    languages: ['English'],
-    is_active: true,
-    calls_today: 0,
-  },
-  {
-    id: 'mock-agent-security',
-    name: 'Warranty - Security',
-    persona_name: 'Adam',
-    voice_id: 'pNInz6obpgDQGcFmaJgB',
-    trade_focus: 'Security Systems',
-    trigger_days_before: 30,
-    eligible_job_types: ['Installation', 'Service'],
-    language: 'English',
-    languages: ['English'],
-    is_active: true,
-    calls_today: 0,
-  },
-  {
-    id: 'mock-agent-fire-doors',
-    name: 'Commercial Care - Fire Doors',
-    persona_name: 'Sarah',
-    voice_id: 'EXAVITQu4vr4xnSDxMaL',
-    trade_focus: 'Fire Doors',
-    trigger_days_before: 30,
-    eligible_job_types: ['Inspection', 'Service'],
-    language: 'English',
-    languages: ['English'],
-    is_active: false,
-    calls_today: 0,
-  },
-];
-
 export const resolveVoiceForAgent = (agent: BeeAgentItem): ElevenLabsVoiceOption => {
   return (
     ELEVENLABS_VAPI_VOICES.find(
@@ -420,6 +379,9 @@ export const BeeAgentsTab: React.FC = () => {
 
   // Voice Preview State
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [loadingVoicePreviewKey, setLoadingVoicePreviewKey] = useState<string | null>(null);
+  const previewObjectUrlRef = useRef<string | null>(null);
+  const previewRequestSeqRef = useRef(0);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
   // Step 2: Conversation flow (merged with What to offer + Script & rules)
@@ -709,89 +671,195 @@ export const BeeAgentsTab: React.FC = () => {
     }
   }, [availableNumbers, testFromNumber]);
 
-  // Display agents list: merge real agents with mock fallback if empty
+  // Display real agents from the database (no mock fallback)
   const displayAgents = useMemo(() => {
-    if (agents && agents.length > 0) {
-      return agents.map((a, idx) => {
-        const fallback =
-          DEFAULT_MOCK_AGENTS[idx % DEFAULT_MOCK_AGENTS.length] ??
-          DEFAULT_MOCK_AGENTS[0]!;
-        return {
-          ...a,
-          calls_today: a.calls_today ?? 0,
-          persona_name: a.persona_name || fallback.persona_name,
-        };
-      });
-    }
-    return DEFAULT_MOCK_AGENTS;
+    return (agents || []).map((a) => ({
+      ...a,
+      calls_today: a.calls_today ?? 0,
+    }));
   }, [agents]);
 
-  // Voice Preview Playback (ElevenLabs sample + browser speech fallback)
-  const handlePlayVoicePreview = (voice: ElevenLabsVoiceOption) => {
-    if (playingVoiceId === voice.id) {
-      if (audioPreviewRef.current) {
-        audioPreviewRef.current.pause();
-        audioPreviewRef.current.currentTime = 0;
-      }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-      setPlayingVoiceId(null);
-      return;
-    }
-
+  const stopVoicePreview = () => {
+    previewRequestSeqRef.current += 1;
     if (audioPreviewRef.current) {
       audioPreviewRef.current.pause();
       audioPreviewRef.current.currentTime = 0;
+      audioPreviewRef.current = null;
+    }
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current);
+      previewObjectUrlRef.current = null;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+    setLoadingVoicePreviewKey(null);
+    setPlayingVoiceId(null);
+  };
 
-    if (voice.previewUrl) {
-      let fallbackTriggered = false;
-      const triggerFallback = () => {
-        if (!fallbackTriggered) {
-          fallbackTriggered = true;
-          playFallbackSpeech(voice);
-        }
-      };
+  // Tone-aware Voice Preview Playback (ElevenLabs TTS -> static sample / speech fallback)
+  const handlePlayVoicePreview = async (
+    voice: ElevenLabsVoiceOption,
+    opts?: { tone?: string; personaName?: string; previewKey?: string }
+  ) => {
+    const key = opts?.previewKey ?? voice.id;
+    if (playingVoiceId === key || loadingVoicePreviewKey === key) {
+      stopVoicePreview();
+      return;
+    }
 
-      const audio = new Audio(voice.previewUrl);
-      audioPreviewRef.current = audio;
-      setPlayingVoiceId(voice.id);
-      audio.onended = () => {
-        setPlayingVoiceId(null);
-      };
-      audio.onerror = () => {
-        triggerFallback();
-      };
-      audio.play().catch(() => {
-        triggerFallback();
+    stopVoicePreview();
+    const reqSeq = previewRequestSeqRef.current;
+    const activeTone = opts?.tone ?? tone;
+    const activePersona = opts?.personaName ?? personaName;
+    setLoadingVoicePreviewKey(key);
+
+    try {
+      const res = await beeApi.previewVoice({
+        voiceId: voice.id,
+        tone: activeTone,
+        personaName: activePersona || voice.name,
+        companyName: agentCompanyName || undefined,
       });
-    } else {
-      playFallbackSpeech(voice);
+
+      if (reqSeq !== previewRequestSeqRef.current) return;
+
+      if (res.ok) {
+        const objectUrl = URL.createObjectURL(res.audioBlob);
+        previewObjectUrlRef.current = objectUrl;
+        const audio = new Audio(objectUrl);
+        audioPreviewRef.current = audio;
+        audio.onplaying = () => {
+          if (reqSeq !== previewRequestSeqRef.current) {
+            audio.pause();
+            return;
+          }
+          setLoadingVoicePreviewKey(null);
+          setPlayingVoiceId(key);
+        };
+        audio.onended = () => {
+          if (previewObjectUrlRef.current === objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+            previewObjectUrlRef.current = null;
+          }
+          setLoadingVoicePreviewKey(null);
+          setPlayingVoiceId(null);
+        };
+        audio.onerror = () => {
+          if (previewObjectUrlRef.current === objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+            previewObjectUrlRef.current = null;
+          }
+          playFallbackSpeech(voice, {
+            tone: activeTone,
+            personaName: activePersona,
+            customText: undefined,
+            previewKey: key,
+            reqSeq,
+          });
+        };
+        await audio.play();
+        return;
+      }
+
+      playFallbackSpeech(voice, {
+        tone: activeTone,
+        personaName: activePersona,
+        customText: res.previewText,
+        previewKey: key,
+        reqSeq,
+      });
+    } catch {
+      if (reqSeq !== previewRequestSeqRef.current) return;
+      playFallbackSpeech(voice, {
+        tone: activeTone,
+        personaName: activePersona,
+        previewKey: key,
+        reqSeq,
+      });
     }
   };
 
-  const playFallbackSpeech = (voice: ElevenLabsVoiceOption) => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const text = `Hi, this is ${voice.name} calling on behalf of ${
-        agentCompanyName || 'our company'
-      }. I am checking in on your recent warranty service.`;
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.pitch = voice.gender === 'Female' ? 1.15 : 0.92;
-      utterance.rate = 1.0;
-      setPlayingVoiceId(voice.id);
-      utterance.onend = () => setPlayingVoiceId(null);
-      utterance.onerror = (e) => {
-        if (e.error !== 'interrupted' && e.error !== 'canceled') {
+  const playFallbackSpeech = (
+    voice: ElevenLabsVoiceOption,
+    opts?: { tone?: string; personaName?: string; customText?: string; previewKey?: string; reqSeq?: number }
+  ) => {
+    const key = opts?.previewKey ?? voice.id;
+    const reqSeq = opts?.reqSeq ?? previewRequestSeqRef.current;
+    const t = (opts?.tone || '').toLowerCase();
+    const rate = t.includes('friendly') || t.includes('energetic')
+      ? 1.1
+      : t.includes('professional') || t.includes('concise')
+      ? 1.05
+      : t.includes('supportive') || t.includes('patient')
+      ? 0.9
+      : 0.97;
+    const pitchDelta = t.includes('friendly') || t.includes('energetic')
+      ? 0.08
+      : t.includes('supportive') || t.includes('patient')
+      ? -0.02
+      : 0.02;
+
+    const speakWithBrowser = () => {
+      if (reqSeq !== previewRequestSeqRef.current) return;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const speaker = opts?.personaName || voice.name;
+        const company = agentCompanyName || 'our company';
+        const text =
+          opts?.customText ||
+          `Hi, this is ${speaker} calling on behalf of ${company}. I am checking in on your recent warranty service.`;
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.pitch = (voice.gender === 'Female' ? 1.15 : 0.92) + pitchDelta;
+        utterance.rate = rate;
+        utterance.onstart = () => {
+          if (reqSeq !== previewRequestSeqRef.current) {
+            window.speechSynthesis.cancel();
+            return;
+          }
+          setLoadingVoicePreviewKey(null);
+          setPlayingVoiceId(key);
+        };
+        utterance.onend = () => {
+          setLoadingVoicePreviewKey(null);
           setPlayingVoiceId(null);
+        };
+        utterance.onerror = (e) => {
+          if (e.error !== 'interrupted' && e.error !== 'canceled') {
+            setLoadingVoicePreviewKey(null);
+            setPlayingVoiceId(null);
+          }
+        };
+        window.speechSynthesis.speak(utterance);
+      } else {
+        setLoadingVoicePreviewKey(null);
+        setPlayingVoiceId(null);
+      }
+    };
+
+    if (voice.previewUrl) {
+      const audio = new Audio(voice.previewUrl);
+      audio.preload = 'auto';
+      audio.playbackRate = rate;
+      audioPreviewRef.current = audio;
+      audio.onplaying = () => {
+        if (reqSeq !== previewRequestSeqRef.current) {
+          audio.pause();
+          return;
         }
+        setLoadingVoicePreviewKey(null);
+        setPlayingVoiceId(key);
       };
-      window.speechSynthesis.speak(utterance);
+      audio.onended = () => {
+        setLoadingVoicePreviewKey(null);
+        setPlayingVoiceId(null);
+      };
+      audio.onerror = () => speakWithBrowser();
+      audio.play().catch(() => speakWithBrowser());
+      return;
     }
+
+    speakWithBrowser();
   };
 
   const maxBeeAgents = storeAgentLimit ?? DEFAULT_BEE_AGENT_LIMIT;
@@ -884,16 +952,6 @@ export const BeeAgentsTab: React.FC = () => {
     }
   };
 
-  const handleToggleAgentStatus = async (agent: BeeAgentItem) => {
-    try {
-      const nextActive = !agent.is_active;
-      await updateAgent(agent.id, { is_active: nextActive });
-      toast.success(nextActive ? `${agent.name} is now Active` : `${agent.name} set to Draft`);
-    } catch {
-      toast.error('Failed to update agent status');
-    }
-  };
-
   const openQuickTestCall = (agent: BeeAgentItem) => {
     setQuickTestAgent(agent);
     setTestCallResponse(null);
@@ -910,9 +968,7 @@ export const BeeAgentsTab: React.FC = () => {
     if (!agentToDelete) return;
     try {
       setIsDeletingAgent(true);
-      if (!agentToDelete.id.startsWith('mock-agent-')) {
-        await deleteAgent(agentToDelete.id);
-      }
+      await deleteAgent(agentToDelete.id);
       setAgentToDelete(null);
     } catch {
       // handled in store
@@ -1050,7 +1106,7 @@ export const BeeAgentsTab: React.FC = () => {
         new_work_pitch: derivedConversationFlow.new_work_pitch,
       };
 
-      if (editingAgentId && !editingAgentId.startsWith('mock-agent-')) {
+      if (editingAgentId) {
         await updateAgent(editingAgentId, payload);
       } else {
         await createAgent(payload);
@@ -1085,7 +1141,7 @@ export const BeeAgentsTab: React.FC = () => {
         phoneNumber: targetPhone.trim(),
         fromNumber: fromPhone.trim() || undefined,
         phoneNumberId: matchedNum?.vapiPhoneNumberId || matchedNum?.id || undefined,
-        agentId: agentId || (editingAgentId && !editingAgentId.startsWith('mock-agent-') ? editingAgentId : undefined),
+        agentId: agentId || editingAgentId || undefined,
         jobId: testJobId || undefined,
         flow: agentFlow,
         conversationFlow,
@@ -1298,12 +1354,29 @@ export const BeeAgentsTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Agents Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {displayAgents.map((agent) => {
+      {/* Agents Cards Grid / Empty State */}
+      {displayAgents.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center">
+          <p className="text-sm font-semibold text-slate-900">No agents deployed yet</p>
+          <p className="mt-1 text-xs text-slate-500">
+            Deploy your first Warranty Agent to start calling customers.
+          </p>
+          <Button
+            type="button"
+            onClick={openCreateModal}
+            className="mt-4 h-9 bg-[#0c192c] hover:bg-slate-800 text-white font-semibold text-xs px-4 rounded-lg inline-flex items-center gap-1.5 shadow-sm"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Deploy new agent
+          </Button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {displayAgents.map((agent) => {
           const isRunning = Boolean(agent.is_active);
           const agentVoice = resolveVoiceForAgent(agent);
-          const isVoicePlaying = playingVoiceId === agentVoice.id;
+          const isVoicePlaying = playingVoiceId === agent.id;
+          const isVoiceLoading = loadingVoicePreviewKey === agent.id;
 
           return (
             <div
@@ -1320,25 +1393,18 @@ export const BeeAgentsTab: React.FC = () => {
                     {agent.name}
                   </h3>
 
-                  <button
-                    type="button"
-                    onClick={() => handleToggleAgentStatus(agent)}
-                    title={`Click to set as ${isRunning ? 'Draft' : 'Active'}`}
-                    className="cursor-pointer select-none focus:outline-none focus:ring-2 focus:ring-primary/20 rounded-full transition-transform active:scale-95"
+                  <Badge
+                    tone={isRunning ? 'success' : 'neutral'}
+                    variant="outline"
+                    className={cn(
+                      'rounded-full px-3 py-0.5 text-xs font-semibold shrink-0 select-none border',
+                      isRunning
+                        ? 'bg-success-surface text-success-text border-success-border'
+                        : 'bg-neutral-surface text-neutral-text border-neutral-border'
+                    )}
                   >
-                    <Badge
-                      tone={isRunning ? 'success' : 'neutral'}
-                      variant="outline"
-                      className={cn(
-                        'rounded-full px-3 py-0.5 text-xs font-semibold shrink-0 cursor-pointer select-none border transition-colors',
-                        isRunning
-                          ? 'bg-success-surface text-success-text border-success-border hover:bg-success-surface/80'
-                          : 'bg-neutral-surface text-neutral-text border-neutral-border hover:bg-neutral-surface/80'
-                      )}
-                    >
-                      {isRunning ? 'Active' : 'Draft'}
-                    </Badge>
-                  </button>
+                    {isRunning ? 'Live' : 'Draft'}
+                  </Badge>
                 </div>
 
                 {/* Subtitle Line (Version removed) */}
@@ -1359,7 +1425,13 @@ export const BeeAgentsTab: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handlePlayVoicePreview(agentVoice)}
+                    onClick={() =>
+                      handlePlayVoicePreview(agentVoice, {
+                        tone: agent.tone,
+                        personaName: agent.persona_name,
+                        previewKey: agent.id,
+                      })
+                    }
                     className={cn(
                       'h-9 px-3 flex items-center gap-1.5 rounded-lg border text-xs font-semibold transition-all shadow-2xs',
                       isVoicePlaying
@@ -1372,7 +1444,12 @@ export const BeeAgentsTab: React.FC = () => {
                         : `Listen to ${agentVoice.name}'s voice (${agentVoice.gender} · ${agentVoice.accent})`
                     }
                   >
-                    {isVoicePlaying ? (
+                    {isVoiceLoading ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Loading</span>
+                      </>
+                    ) : isVoicePlaying ? (
                       <>
                         <VolumeX className="h-3.5 w-3.5 text-emerald-700" />
                         <span>Stop voice</span>
@@ -1423,7 +1500,8 @@ export const BeeAgentsTab: React.FC = () => {
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
 
       {/* Deploy new agent / Edit agent Modal */}
       <Dialog open={isEditorOpen} onOpenChange={setIsEditorOpen}>
@@ -1456,7 +1534,7 @@ export const BeeAgentsTab: React.FC = () => {
                     isActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
                   )}
                 />
-                <span>{isActive ? 'Active' : 'Draft'}</span>
+                <span>{isActive ? 'Live' : 'Draft'}</span>
               </Badge>
             </div>
 
@@ -1566,16 +1644,27 @@ export const BeeAgentsTab: React.FC = () => {
                     </Select>
                     <button
                       type="button"
-                      onClick={() => handlePlayVoicePreview(selectedVoice)}
+                      onClick={() =>
+                        handlePlayVoicePreview(selectedVoice, {
+                          tone,
+                          personaName,
+                          previewKey: 'modal',
+                        })
+                      }
                       className={cn(
                         'h-10 px-3 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-all shrink-0',
-                        playingVoiceId === selectedVoice.id
+                        playingVoiceId === 'modal'
                           ? 'border-emerald-300 bg-emerald-50 text-emerald-800 animate-pulse'
                           : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                       )}
-                      title={playingVoiceId === selectedVoice.id ? 'Stop voice sample' : 'Play voice sample'}
+                      title={playingVoiceId === 'modal' ? 'Stop voice sample' : 'Play tone-aware voice sample'}
                     >
-                      {playingVoiceId === selectedVoice.id ? (
+                      {loadingVoicePreviewKey === 'modal' ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>Loading...</span>
+                        </>
+                      ) : playingVoiceId === 'modal' ? (
                         <>
                           <Square className="h-3 w-3 fill-current" />
                           <span>Stop</span>
@@ -2355,9 +2444,7 @@ export const BeeAgentsTab: React.FC = () => {
                 handleTriggerTestCall(
                   testToNumber,
                   testFromNumber,
-                  quickTestAgent?.id && !quickTestAgent.id.startsWith('mock-agent-')
-                    ? quickTestAgent.id
-                    : undefined
+                  quickTestAgent?.id || undefined
                 )
               }
               disabled={isTriggeringTestCall || !testToNumber.trim() || availableNumbers.length === 0}

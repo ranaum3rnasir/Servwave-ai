@@ -1,4 +1,5 @@
 import { logger } from '../../../lib/logger';
+import { resolveToneVoiceSettings } from '../toneVoiceConfig';
 import {
   BuyPhoneNumberOptions,
   IVoiceCallingEngine,
@@ -225,13 +226,23 @@ export function normalizeVapiCallObject(
  * Uses Vapi/OpenAI voices by default so Assistant creation works out-of-the-box without requiring
  * external ElevenLabs credentials, while also supporting custom 11labs voice IDs if supplied.
  */
-function resolveVapiVoiceConfig(voiceId?: string, personaName?: string): {
+export function resolveVapiVoiceConfig(
+  voiceId?: string,
+  personaName?: string,
+  tone?: string
+): {
   provider: string;
   voiceId: string;
   model?: string;
+  stability?: number;
+  similarityBoost?: number;
+  style?: number;
+  speed?: number;
+  useSpeakerBoost?: boolean;
 } {
   const rawVoice = (voiceId || '').trim();
   const persona = (personaName || '').toLowerCase().trim();
+  const elevenLabsToneSettings = resolveToneVoiceSettings(tone);
 
   // If user passed an explicit provider:voiceId pair (e.g. "11labs:21m00Tcm4TlvDq8ikWAM" or "vapi:Paige")
   if (rawVoice.includes(':')) {
@@ -241,7 +252,12 @@ function resolveVapiVoiceConfig(voiceId?: string, personaName?: string): {
       return {
         provider: cleanProv,
         voiceId: vid.trim(),
-        ...(cleanProv === '11labs' ? { model: 'eleven_turbo_v2_5' } : {}),
+        ...(cleanProv === '11labs'
+          ? {
+              model: 'eleven_turbo_v2_5',
+              ...elevenLabsToneSettings,
+            }
+          : {}),
       };
     }
   }
@@ -274,7 +290,12 @@ function resolveVapiVoiceConfig(voiceId?: string, personaName?: string): {
   // If a 20+ alphanumeric string is provided, treat as an ElevenLabs voice ID (ElevenLabs Turbo v2.5 model).
   // Must run BEFORE legacy persona fallbacks so custom ElevenLabs IDs are never overridden by persona names like "Bee" or "Emma".
   if (/^[a-zA-Z0-9]{18,32}$/.test(rawVoice)) {
-    return { provider: '11labs', voiceId: rawVoice, model: 'eleven_turbo_v2_5' };
+    return {
+      provider: '11labs',
+      voiceId: rawVoice,
+      model: 'eleven_turbo_v2_5',
+      ...elevenLabsToneSettings,
+    };
   }
 
   // Preset mappings from ServWave UI (legacy fallback when no explicit voice ID was matched)
@@ -307,7 +328,7 @@ function buildVapiAssistantPayload(
     .trim()
     .slice(0, 40);
 
-  const voice = resolveVapiVoiceConfig(spec.voiceId, spec.personaName);
+  const voice = resolveVapiVoiceConfig(spec.voiceId, spec.personaName, spec.tone);
 
   const payload: Record<string, any> = {
     name: safeName,
@@ -849,7 +870,8 @@ export class VapiVoiceEngine implements IVoiceCallingEngine {
 
       const voiceConfig = resolveVapiVoiceConfig(
         request.agentSpec.voiceId,
-        request.agentSpec.personaName
+        request.agentSpec.personaName,
+        request.agentSpec.tone
       );
 
       const callMetadata: Record<string, any> = {

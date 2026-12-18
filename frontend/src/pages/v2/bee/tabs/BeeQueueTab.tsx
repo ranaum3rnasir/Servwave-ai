@@ -843,6 +843,14 @@ export const BeeQueueTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {isUsagePaused && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-[#FEE2E2] border border-[#FECACA] text-[#7F1D1D] text-xs font-medium"
+        >
+          Out of Bee minutes — dialing is paused. Queued jobs remain scheduled until minutes are added or Pay-as-you-go is enabled.
+        </div>
+      )}
       <div ref={queueContainerRef} className="relative">
         <BeeTableScrollFades
           containerRef={queueContainerRef}

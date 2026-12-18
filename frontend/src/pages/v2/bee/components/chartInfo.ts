@@ -32,7 +32,7 @@ export const CHART_INFO: Record<ChartInfoId, { title: string; text: string }> = 
   },
   responsivenessMatrix: {
     title: 'Responsiveness matrix',
-    text: 'Each bubble is a job type: further right means more calls answered, higher means more interest. Bigger bubbles had more calls. Dashed lines mark the average; a dashed outline means fewer than 5 calls, so treat it with caution.',
+    text: 'Each bubble is a job type: further right means more calls answered, higher means more interest. Bigger bubbles had more calls. Dashed lines mark 50%; a dashed outline means fewer than 5 calls, so treat it with caution.',
   },
   outcomeBreakdown: {
     title: 'Outcome breakdown',

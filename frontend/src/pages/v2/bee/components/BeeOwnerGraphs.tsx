@@ -18,7 +18,6 @@ import {
 } from '@/constants/outcomeColors';
 import { InfoTip } from './InfoTip';
 import { CHART_INFO } from './chartInfo';
-import { UpcomingExpiringWarrantiesCard } from './UpcomingExpiringWarrantiesCard';
 
 const OUTCOME_TAG_TO_FILTER: Record<Outcome, string> = {
   'Warranty plan': 'INTERESTED_WARRANTY',
@@ -281,8 +280,8 @@ export const CallOutcomesAtAGlanceCard: React.FC<{
         <BeeDateRangeChip value={activeRange} onChange={handleRangeChange} />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-[240px_1fr] items-center gap-5 my-auto">
-        <div className="relative h-[230px] w-full [&_.recharts-wrapper]:outline-none [&_*]:outline-none">
+      <div className="grid grid-cols-1 sm:grid-cols-[220px_1fr] items-center gap-5 my-auto">
+        <div className="relative h-[220px] w-full [&_.recharts-wrapper]:outline-none [&_*]:outline-none">
           {totalBucketCalls > 0 ? (
             <>
               <ResponsiveContainer width="100%" height="100%">
@@ -291,8 +290,8 @@ export const CallOutcomesAtAGlanceCard: React.FC<{
                     data={donutData.filter((d) => d.value > 0)}
                     dataKey="value"
                     nameKey="label"
-                    innerRadius={68}
-                    outerRadius={102}
+                    innerRadius={64}
+                    outerRadius={96}
                     paddingAngle={2}
                     stroke="none"
                     isAnimationActive={false}
@@ -549,8 +548,8 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <div className="min-w-[360px] space-y-1">
+          <div className="w-full px-0.5 py-0.5">
+            <div className="w-full space-y-1">
               <div
                 className="grid gap-1 text-[10px] text-[#64727A] text-center pb-0.5"
                 style={{ gridTemplateColumns: `32px repeat(${heatHours.length}, minmax(0, 1fr))` }}
@@ -607,7 +606,7 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
                         onClick={handleSlotClick}
                         title={tooltip}
                         aria-label={ariaLabel}
-                        className="h-9 rounded-[6px] flex flex-col items-center justify-center cursor-pointer transition-transform hover:scale-[1.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+                        className="h-9 min-w-0 w-full rounded-[6px] flex flex-col items-center justify-center cursor-pointer transition-transform hover:scale-[1.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                         style={{
                           backgroundColor: tone.bg,
                           color: tone.text,
@@ -742,20 +741,6 @@ export const BeeOwnerGraphs: React.FC<BeeOwnerGraphsProps> = ({
             </div>
           )}
         </div>
-      </div>
-
-      {/* Owner Row C: Call Outcomes at a Glance + Upcoming Expiring Warranties */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-        <CallOutcomesAtAGlanceCard
-          metrics={metrics}
-          isLoading={isLoading}
-          dateRange={dateRange}
-          onFilterCallLogs={onFilterCallLogs}
-        />
-        <UpcomingExpiringWarrantiesCard
-          onNavigateToQueue={onNavigateToLogs}
-          onOpenSettings={onOpenSettings}
-        />
       </div>
     </div>
   );

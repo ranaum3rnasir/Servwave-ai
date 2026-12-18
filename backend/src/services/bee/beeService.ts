@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { logger } from '../../lib/logger';
 import { BeeVoiceAdapter } from './beeVoiceAdapter';
+import { BeeMinutesService } from './beeMinutesService';
 import { VoiceEngineCallResultPayload } from './engines/voiceEngine.interface';
 import { sendWarrantyEmail, sendAutomationEmail, esc } from '../../lib/email';
 import { allocateNumber } from '../../lib/numbering';
@@ -553,6 +554,7 @@ export class BeeService {
 
     const callsPerDay: Array<{
       date: string;
+      ymd: string;
       dayLabel: string;
       total: number;
       outcomes: Record<string, number>;
@@ -594,6 +596,7 @@ export class BeeService {
 
       callsPerDay.push({
         date: dayLabel,
+        ymd,
         dayLabel,
         total: dayCalls.length,
         outcomes,
@@ -4819,6 +4822,18 @@ export class BeeService {
         continue;
       }
 
+      const dialGate = await BeeMinutesService.canDial(orgId);
+      if (!dialGate.canDial) {
+        logger.info(`[BeeService] Skipping dial for queue item ${item.id}: ${dialGate.reason}`);
+        await prisma.beeQueueItem
+          .update({
+            where: { id: item.id },
+            data: { skip_reason: dialGate.reason },
+          })
+          .catch(() => {});
+        continue;
+      }
+
       const callResult = await BeeVoiceAdapter.initiateCall(orgId, {
         to: item.customer_phone,
         from: fromPhoneNumber,
@@ -6028,6 +6043,13 @@ export class BeeService {
       },
     });
 
+    // 8b. Deduct real minutes from the organization's Bee minute buckets (idempotent)
+    if (durationSeconds > 0) {
+      await BeeMinutesService.debitCall(orgId, callLog.id, durationSeconds).catch((err) => {
+        logger.error(`[BeeService] Failed to debit minutes for BeeCallLog ${callLog.id}:`, err);
+      });
+    }
+
     // 9. Post-Call Processing: Lead Creation
     let leadId: string | null = null;
     const isLeadOutcome =
@@ -7010,6 +7032,13 @@ export class BeeService {
         });
       }
 
+      // Stage 1b: Debit real minutes for this completed call (idempotent via call_id)
+      if (updated.duration_seconds > 0) {
+        await BeeMinutesService.debitCall(orgId, updated.id, updated.duration_seconds).catch((err) => {
+          logger.error(`[BeeService] Failed to debit minutes on Stage 1 update for ${updated.id}:`, err);
+        });
+      }
+
       // Stage 2 Hook: Run Jev AI outcome classification strictly after Stage 1 persistence ONLY IF ANSWERED
       let finalCallLog = updated;
       if (facts.isAnswered) {
@@ -7134,6 +7163,13 @@ export class BeeService {
         callLogId: created.id,
       }).catch((err) => {
         logger.error('[BeeService] Failed to create follow-up task on call log create:', err);
+      });
+    }
+
+    // Debit real minutes for this completed call (idempotent via call_id)
+    if (created.duration_seconds > 0) {
+      await BeeMinutesService.debitCall(orgId, created.id, created.duration_seconds).catch((err) => {
+        logger.error(`[BeeService] Failed to debit minutes on Stage 1 create for ${created.id}:`, err);
       });
     }
 

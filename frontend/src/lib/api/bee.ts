@@ -671,6 +671,36 @@ export const beeApi = {
     api.get<ExpiringWarrantiesResponse>('/api/ai-farm/bee/expiring-warranties').then((r) => r.data),
   resolveNeedsHuman: (id: string) =>
     api.post<{ ok: boolean; resolved: boolean }>(`/api/ai-farm/bee/needs-human/${id}/resolve`, {}).then((r) => r.data),
+  previewVoice: async (payload: {
+    voiceId: string;
+    tone?: string;
+    personaName?: string;
+    companyName?: string;
+  }): Promise<
+    | { ok: true; audioBlob: Blob }
+    | { ok: false; fallback: true; previewText?: string; reason?: string }
+  > => {
+    const resp = await api.post('/api/ai-farm/bee/voices/preview', payload, {
+      responseType: 'blob',
+    });
+    const contentType = String(resp.headers?.['content-type'] || '').toLowerCase();
+    const blob = resp.data as Blob;
+    if (contentType.includes('audio/')) {
+      return { ok: true, audioBlob: blob };
+    }
+    try {
+      const text = await blob.text();
+      const json = JSON.parse(text);
+      return {
+        ok: false,
+        fallback: true,
+        previewText: json?.previewText,
+        reason: json?.reason,
+      };
+    } catch {
+      return { ok: false, fallback: true };
+    }
+  },
   toggleStatus: (isActive: boolean) => api.post<{ ok: boolean; isActive: boolean; settings?: BeeSettingsItem }>('/api/ai-farm/bee/toggle-status', { isActive }).then((r) => r.data),
   
   getCalls: (params?: { page?: number; limit?: number; outcome?: string; agent?: string; search?: string; from?: string; to?: string }) =>

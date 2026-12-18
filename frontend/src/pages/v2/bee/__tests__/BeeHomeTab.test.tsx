@@ -101,6 +101,8 @@ describe('BeeHomeTab', () => {
           reached: { value: 19, subtitle: '45% reach rate' },
           inQueue: { value: 12, subtitle: 'next call 4:00 PM' },
           needsHumanCount: { value: 2, subtitle: '2 open requiring action' },
+          tasksCreated: { value: 5, subtitle: '5 follow-up tasks' },
+          tasksClosed: { value: 3, subtitle: '3 closed' },
         },
         funnel: { queued: 12, totalCalls: 42, reached: 19, reachRate: 45 },
         callsPerDay: [],
@@ -113,10 +115,11 @@ describe('BeeHomeTab', () => {
 
     render(<BeeHomeTab />);
 
-    expect(screen.getAllByText('42').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('19').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('19/42')).toBeInTheDocument();
+    expect(screen.getByText('3/5')).toBeInTheDocument();
     expect(screen.getAllByText('12').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('2')).toBeInTheDocument();
+    expect(screen.getByText('Call outcomes at a glance')).toBeInTheDocument();
     expect(screen.queryByText('55 call attempts')).toBeNull();
     expect(screen.queryByText('45% reach rate')).toBeNull();
   });

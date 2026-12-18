@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Columns2, ScatterChart, BarChart3 } from "lucide-react";
+import { ChevronDown, Columns2, ScatterChart, BarChart3, X } from "lucide-react";
 import { InfoTip } from "./InfoTip";
 import { CHART_INFO } from "./chartInfo";
 
@@ -91,6 +91,8 @@ function useWidth<T extends HTMLElement>() {
 /* Main component                                                      */
 /* ------------------------------------------------------------------ */
 
+const QUADRANT_SPLIT = { x: 50, y: 50 };
+
 type View = "split" | "matrix" | "breakdown";
 
 export default function JobTypeResponsiveness({
@@ -103,7 +105,7 @@ export default function JobTypeResponsiveness({
   const [view, setView] = useState<View>("split");
   const [hovered, setHovered] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
-  const active = pinned ?? hovered;
+  const active = hovered ?? pinned;
 
   const totalDialed = data.reduce((s, d) => s + d.dialed, 0);
 
@@ -117,19 +119,14 @@ export default function JobTypeResponsiveness({
     };
   }, [data, minSample]);
 
-  // Weighted averages become the quadrant split lines
-  const avg = useMemo(() => {
-    const w = totalDialed || 1;
-    return {
-      x: data.reduce((s, d) => s + d.answerRate * d.dialed, 0) / w,
-      y: data.reduce((s, d) => s + d.interestRate * d.dialed, 0) / w,
-    };
-  }, [data, totalDialed]);
+  // Fixed 50% / 50% midpoint for equal quadrant split lines and classification
+  const avg = QUADRANT_SPLIT;
 
   const activeRow = data.find((d) => d.name === active);
 
   const hoverProps = {
     active,
+    pinned,
     onHover: setHovered,
     onToggle: (n: string) => setPinned((p) => (p === n ? null : n)),
     minSample,
@@ -197,21 +194,21 @@ export default function JobTypeResponsiveness({
         )}
 
         {view !== "matrix" && (
-          <div className={view === "split" ? "lg:pl-6" : ""}>
+          <div className={view === "split" ? "flex flex-col lg:pl-6" : ""}>
             <PaneTitle title="Outcome breakdown" info={CHART_INFO.outcomeBreakdown} />
-            <Breakdown data={data} {...hoverProps} />
+            <Breakdown data={data} stretch={view === "split"} {...hoverProps} />
           </div>
         )}
       </div>
 
-      {/* Shared detail line — replaces tooltips in both charts */}
-      <footer className="mt-4 flex min-h-[36px] flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-[#F8FAFC] dark:bg-muted/40 px-3 py-2 text-xs text-text-secondary">
-        {activeRow ? (
-          <Detail row={activeRow} pinned={pinned === activeRow.name} minSample={minSample} onClear={() => setPinned(null)} />
-        ) : (
-          <span>Hover or click a job type in either chart to compare it across both.</span>
-        )}
-      </footer>
+      {/* Full-width detail panel */}
+      <DetailPanel
+        data={data}
+        avg={avg}
+        activeRow={activeRow}
+        isPinned={Boolean(activeRow && pinned === activeRow.name)}
+        onClearPin={() => setPinned(null)}
+      />
     </section>
   );
 }
@@ -284,37 +281,190 @@ function PaneTitle({ title, info }: { title: string; info: { title: string; text
   );
 }
 
-function Detail({
-  row,
-  pinned,
-  minSample,
-  onClear,
+const QUAD = {
+  star: {
+    label: "Reachable & warm",
+    color: "#15803d",
+    badge: "bg-emerald-50 text-[#15803d] border-emerald-200",
+    recommendation: "Prioritize these calls.",
+  },
+  warm: {
+    label: "Warm, hard to reach",
+    color: "#b45309",
+    badge: "bg-amber-50 text-[#b45309] border-amber-200",
+    recommendation: "Interested but hard to reach. Retry at other times of day.",
+  },
+  cold: {
+    label: "Reachable, cold",
+    color: "#1d4ed8",
+    badge: "bg-blue-50 text-[#1d4ed8] border-blue-200",
+    recommendation: "They answer but rarely convert. Rework the pitch.",
+  },
+  low: {
+    label: "Deprioritize",
+    color: "#b91c1c",
+    badge: "bg-red-50 text-[#b91c1c] border-red-200",
+    recommendation: "Low answer and interest rates.",
+  },
+};
+
+function quadrant(d: JobTypeStat, avg: { x: number; y: number }) {
+  const r = d.answerRate >= avg.x;
+  const w = d.interestRate >= avg.y;
+  return r && w ? QUAD.star : w ? QUAD.warm : r ? QUAD.cold : QUAD.low;
+}
+
+function DetailPanel({
+  data,
+  avg,
+  activeRow,
+  isPinned,
+  onClearPin,
 }: {
-  row: JobTypeStat;
-  pinned: boolean;
-  minSample: number;
-  onClear: () => void;
+  data: JobTypeStat[];
+  avg: { x: number; y: number };
+  activeRow: JobTypeStat | undefined;
+  isPinned: boolean;
+  onClearPin: () => void;
 }) {
-  const top = [...shares(row.outcomes)].sort((a, b) => b.share - a.share)[0];
+  const summary = useMemo(() => {
+    const counts = new Map<OutcomeKey, number>();
+    for (const o of OUTCOMES) counts.set(o.key, 0);
+    let totalOutcomes = 0;
+    for (const row of data) {
+      for (const o of OUTCOMES) {
+        const c = row.outcomes[o.key] ?? 0;
+        if (c > 0) {
+          counts.set(o.key, (counts.get(o.key) ?? 0) + c);
+          totalOutcomes += c;
+        }
+      }
+    }
+    return { counts, totalOutcomes };
+  }, [data]);
+
+  if (!activeRow) {
+    return (
+      <div className="mt-5 min-h-[112px] border-t border-border/60 pt-4">
+        <div className="grid grid-cols-1 divide-y divide-border/60 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+          {(["Positive", "Neutral", "Negative"] as const).map((group) => {
+            const groupOutcomes = OUTCOMES.filter((o) => o.group === group);
+            const groupCount = groupOutcomes.reduce((s, o) => s + (summary.counts.get(o.key) ?? 0), 0);
+            const groupShare = summary.totalOutcomes > 0 ? Math.round((groupCount / summary.totalOutcomes) * 100) : 0;
+
+            return (
+              <div
+                key={group}
+                className="space-y-1.5 py-3 first:pt-0 last:pb-0 sm:px-6 sm:py-0 sm:first:pl-0 sm:last:pr-0"
+              >
+                <div className="text-xs font-medium tabular-nums text-text-secondary">
+                  {group} · {groupShare}%
+                </div>
+                <div className="space-y-1.5">
+                  {groupOutcomes.map((o) => {
+                    const count = summary.counts.get(o.key) ?? 0;
+                    const sharePct = summary.totalOutcomes > 0 ? Math.round((count / summary.totalOutcomes) * 100) : 0;
+                    return (
+                      <div
+                        key={o.key}
+                        className={`flex items-center justify-between gap-2 text-[13px] ${count === 0 ? "opacity-45" : ""}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2 text-text-primary">
+                          <i className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: o.color }} />
+                          <span className="truncate">{o.label}</span>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-text-secondary">
+                          {Math.round(count)} · {sharePct}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  const q = quadrant(activeRow, avg);
+  const jobOutcomeTotal = OUTCOMES.reduce((s, o) => s + (activeRow.outcomes[o.key] ?? 0), 0);
+  const jobOutcomes = OUTCOMES.map((o) => {
+    const count = activeRow.outcomes[o.key] ?? 0;
+    const share = jobOutcomeTotal > 0 ? Math.round((count / jobOutcomeTotal) * 100) : 0;
+    return { ...o, count, share };
+  })
+    .filter((o) => o.count > 0)
+    .sort((a, b) => b.count - a.count);
+
   return (
-    <>
-      <span className="font-semibold text-text-primary">{row.name}</span>
-      <span>{row.dialed} dialed</span>
-      <span>{pct(row.answerRate)} answered</span>
-      <span>{pct(row.interestRate)} interested</span>
-      {top && (
-        <span className="inline-flex items-center gap-1">
-          <i className="h-2 w-2 rounded-sm" style={{ background: top.color }} />
-          Top outcome: {top.label} {pct(top.share)}
+    <div className="mt-5 min-h-[112px] border-t border-border/60 pt-4">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <h4 className="text-[13px] font-semibold text-text-primary">{activeRow.name}</h4>
+        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${q.badge}`}>
+          {q.label}
         </span>
-      )}
-      {row.dialed < minSample && <span className="text-[#D97706]">Low sample — treat with caution</span>}
-      {pinned && (
-        <button onClick={onClear} className="ml-auto text-text-secondary underline-offset-2 hover:underline">
-          Clear
-        </button>
-      )}
-    </>
+        {isPinned && (
+          <button
+            type="button"
+            onClick={onClearPin}
+            aria-label="Clear pinned job type"
+            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-slate-100 hover:text-text-primary"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      <div className="mt-3 grid grid-cols-1 gap-6 md:grid-cols-3 md:items-start">
+        {/* 1. Stat tiles */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="rounded-lg bg-[#F8FAFC] dark:bg-muted/40 px-3 py-2">
+            <div className="text-[11px] font-medium text-text-secondary">Dialed</div>
+            <div className="mt-0.5 text-base font-semibold tabular-nums text-text-primary">
+              {Math.round(activeRow.dialed)}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#F8FAFC] dark:bg-muted/40 px-3 py-2">
+            <div className="text-[11px] font-medium text-text-secondary">Answered %</div>
+            <div className="mt-0.5 text-base font-semibold tabular-nums text-text-primary">
+              {pct(activeRow.answerRate)}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#F8FAFC] dark:bg-muted/40 px-3 py-2">
+            <div className="text-[11px] font-medium text-text-secondary">Interested %</div>
+            <div className="mt-0.5 text-base font-semibold tabular-nums text-text-primary">
+              {pct(activeRow.interestRate)}
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Outcomes for this job */}
+        <div>
+          {jobOutcomes.length === 0 ? (
+            <span className="text-xs text-text-secondary">No answered call outcomes recorded.</span>
+          ) : (
+            <div className={jobOutcomes.length > 4 ? "grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2" : "space-y-1.5"}>
+              {jobOutcomes.map((o) => (
+                <div key={o.key} className="flex items-center justify-between gap-2 text-[13px]">
+                  <span className="flex min-w-0 items-center gap-2 text-text-primary">
+                    <i className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: o.color }} />
+                    <span className="truncate">{o.label}</span>
+                  </span>
+                  <span className="shrink-0 tabular-nums text-text-secondary">
+                    {Math.round(o.count)} · {o.share}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Quadrant recommendation */}
+        <p className="text-xs leading-relaxed text-text-secondary">{q.recommendation}</p>
+      </div>
+    </div>
   );
 }
 
@@ -325,30 +475,18 @@ function Detail({
 interface ChartProps {
   data: JobTypeStat[];
   active: string | null;
+  pinned: string | null;
   onHover: (n: string | null) => void;
   onToggle: (n: string) => void;
   minSample: number;
-}
-
-const QUAD = {
-  star: { label: "Reachable & warm", color: "#15803d" },
-  warm: { label: "Warm, hard to reach", color: "#b45309" },
-  cold: { label: "Reachable, cold", color: "#1d4ed8" },
-  low: { label: "Deprioritize", color: "#b91c1c" },
-};
-
-function quadrant(d: JobTypeStat, avg: { x: number; y: number }) {
-  const r = d.answerRate >= avg.x;
-  const w = d.interestRate >= avg.y;
-  return r && w ? QUAD.star : w ? QUAD.warm : r ? QUAD.cold : QUAD.low;
 }
 
 function Matrix({ data, avg, tall, active, onHover, onToggle, minSample }: ChartProps & { avg: { x: number; y: number }; tall: boolean }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [cursor, setCursor] = useState<{ x: number; y: number; answer: number; interest: number } | null>(null);
   const [hoveredBubble, setHoveredBubble] = useState<string | null>(null);
-  const height = tall ? 420 : 320;
-  const m = { top: 12, right: 12, bottom: 34, left: 50 };
+  const height = tall ? 420 : 280;
+  const m = { top: 12, right: 12, bottom: 36, left: 50 };
   const iw = Math.max(0, width - m.left - m.right);
   const ih = height - m.top - m.bottom;
 
@@ -372,9 +510,11 @@ function Matrix({ data, avg, tall, active, onHover, onToggle, minSample }: Chart
       { x0: ax - 2, y0: m.top, x1: ax + 2, y1: m.top + ih },
       { x0: m.left, y0: ay - 2, x1: m.left + iw, y1: ay + 2 },
     ];
-    const hit = (b: (typeof boxes)[number]) =>
-      b.x0 < m.left || b.x1 > width - m.right || b.y0 < m.top || b.y1 > m.top + ih ||
+    const inBounds = (b: (typeof boxes)[number]) =>
+      b.x0 >= m.left && b.x1 <= width - m.right && b.y0 >= m.top && b.y1 <= m.top + ih;
+    const overlapsAny = (b: (typeof boxes)[number]) =>
       boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+    const hit = (b: (typeof boxes)[number]) => !inBounds(b) || overlapsAny(b);
 
     const out = new Map<string, { x: number; y: number; anchor: "start" | "end" | "middle" }>();
     [...data]
@@ -383,12 +523,25 @@ function Matrix({ data, avg, tall, active, onHover, onToggle, minSample }: Chart
         const cx = x(d.answerRate), cy = y(d.interestRate), rr = r(d.dialed);
         const tw = d.name.length * 6.4, th = 14, g = 5;
         const tries = [
+          // 1–4: right, left, above-center, below-center
           { x: cx + rr + g, y: cy + 4, anchor: "start" as const, box: { x0: cx + rr + g, y0: cy - th / 2, x1: cx + rr + g + tw, y1: cy + th / 2 } },
           { x: cx - rr - g, y: cy + 4, anchor: "end" as const, box: { x0: cx - rr - g - tw, y0: cy - th / 2, x1: cx - rr - g, y1: cy + th / 2 } },
           { x: cx, y: cy - rr - g, anchor: "middle" as const, box: { x0: cx - tw / 2, y0: cy - rr - g - th, x1: cx + tw / 2, y1: cy - rr - g } },
           { x: cx, y: cy + rr + g + 10, anchor: "middle" as const, box: { x0: cx - tw / 2, y0: cy + rr + g, x1: cx + tw / 2, y1: cy + rr + g + th } },
+          // 5–8: diagonal / edge-hugging positions (above-left, below-left, above-right, below-right)
+          { x: cx + rr, y: cy - rr - g, anchor: "end" as const, box: { x0: cx + rr - tw, y0: cy - rr - g - th, x1: cx + rr, y1: cy - rr - g } },
+          { x: cx + rr, y: cy + rr + g + 10, anchor: "end" as const, box: { x0: cx + rr - tw, y0: cy + rr + g, x1: cx + rr, y1: cy + rr + g + th } },
+          { x: cx - rr, y: cy - rr - g, anchor: "start" as const, box: { x0: cx - rr, y0: cy - rr - g - th, x1: cx - rr + tw, y1: cy - rr - g } },
+          { x: cx - rr, y: cy + rr + g + 10, anchor: "start" as const, box: { x0: cx - rr, y0: cy + rr + g, x1: cx - rr + tw, y1: cy + rr + g + th } },
+          // 9–10: further above-left / below-left to clear neighboring bubbles
+          { x: cx + rr, y: cy - rr - g - 16, anchor: "end" as const, box: { x0: cx + rr - tw, y0: cy - rr - g - 16 - th, x1: cx + rr, y1: cy - rr - g - 16 } },
+          { x: cx + rr, y: cy + rr + g + 26, anchor: "end" as const, box: { x0: cx + rr - tw, y0: cy + rr + g + 16, x1: cx + rr, y1: cy + rr + g + 16 + th } },
         ];
-        const pick = tries.find((t) => !hit(t.box)) ?? tries[0]!;
+        // Never pick a position that goes outside the plot if an in-bounds candidate exists
+        const pick =
+          tries.find((t) => !hit(t.box)) ??
+          tries.find((t) => inBounds(t.box)) ??
+          (cx > m.left + iw / 2 ? tries[1]! : tries[0]!);
         boxes.push(pick.box);
         out.set(d.name, pick);
       });
@@ -511,7 +664,7 @@ function Matrix({ data, avg, tall, active, onHover, onToggle, minSample }: Chart
                 <g
                   key={d.name}
                   className="cursor-pointer transition-opacity"
-                  opacity={dim ? 0.25 : 1}
+                  opacity={dim ? 0.35 : 1}
                   onMouseEnter={() => {
                     setHoveredBubble(d.name);
                     onHover(d.name);
@@ -567,21 +720,21 @@ function Matrix({ data, avg, tall, active, onHover, onToggle, minSample }: Chart
 /* Breakdown (CSS bars — crisp, responsive, no SVG scaling)            */
 /* ------------------------------------------------------------------ */
 
-function Breakdown({ data, active, onHover, onToggle, minSample }: ChartProps) {
+function Breakdown({ data, active, pinned, onHover, onToggle, minSample, stretch }: ChartProps & { stretch?: boolean }) {
   // Same order as the matrix's "goodness": most positive outcomes first
   const rows = useMemo(() => [...data].sort((a, b) => positiveShare(b.outcomes) - positiveShare(a.outcomes)), [data]);
-  const used = new Set(data.flatMap((d) => shares(d.outcomes).map((s) => s.key)));
 
   return (
-    <div className="flex flex-col justify-between gap-5">
-      <ul className="space-y-3.5">
+    <div className={stretch ? "flex flex-1 flex-col" : ""}>
+      <ul className={stretch ? "flex flex-1 flex-col justify-between gap-2.5" : "space-y-3"}>
         {rows.map((d) => {
           const dim = active && active !== d.name;
           const isActive = active === d.name;
+          const isPinned = pinned === d.name;
           return (
             <li
               key={d.name}
-              className={`grid cursor-pointer grid-cols-[minmax(96px,128px)_1fr_24px] items-center gap-3 rounded-md transition-opacity ${dim ? "opacity-30" : ""}`}
+              className={`grid cursor-pointer grid-cols-[minmax(96px,128px)_1fr_24px] items-center gap-3 rounded-md transition-opacity ${dim ? "opacity-[0.35]" : ""}`}
               onMouseEnter={() => onHover(d.name)}
               onMouseLeave={() => onHover(null)}
               onClick={() => onToggle(d.name)}
@@ -590,7 +743,7 @@ function Breakdown({ data, active, onHover, onToggle, minSample }: ChartProps) {
                 {d.name}
               </span>
 
-              <div className={`flex h-6 overflow-hidden rounded-md bg-[#F1F5F9] dark:bg-muted ${isActive ? "ring-2 ring-[#CBD5E1] ring-offset-1" : ""}`}>
+              <div className={`flex h-5 overflow-hidden rounded-md bg-[#F1F5F9] dark:bg-muted ${isPinned ? "ring-2 ring-[#CBD5E1] ring-offset-1" : ""}`}>
                 {shares(d.outcomes).map((s, i, arr) => (
                   <div
                     key={s.key}
@@ -617,21 +770,6 @@ function Breakdown({ data, active, onHover, onToggle, minSample }: ChartProps) {
           );
         })}
       </ul>
-
-      {/* legend grouped by sentiment at bottom */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-border/60 pt-3 text-[11px] text-text-secondary">
-        {(["Positive", "Neutral", "Negative"] as const).map((g) => (
-          <div key={g} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <span className="font-medium text-[#94A3B8]">{g}</span>
-            {OUTCOMES.filter((o) => o.group === g && used.has(o.key)).map((o) => (
-              <span key={o.key} className="inline-flex items-center gap-1">
-                <i className="h-2 w-2 rounded-sm" style={{ background: o.color }} />
-                {o.label}
-              </span>
-            ))}
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

@@ -33,6 +33,8 @@
     "texts:split-conversations-by-pair": "tsx scripts/sms-conversation-pair-split.ts",
     "phone:repair-history": "tsx scripts/phone-history-repair.ts",
     "backfill:estimate-containers": "tsx scripts/estimate-container-backfill.ts",
+    "bee:minutes": "tsx scripts/bee-minutes.ts",
+    "bee:minutes:backfill": "tsx scripts/backfill-bee-minutes.ts",
     "ctm:reattribute": "tsx scripts/ctm-reattribute.ts",
     "automations:seed-defaults": "tsx scripts/seed-default-automations.ts",
     "copilot:smoke": "node scripts/copilot-smoke.mjs",

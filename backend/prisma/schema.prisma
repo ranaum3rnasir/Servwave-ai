@@ -3221,6 +3221,8 @@ model Organization {
   bee_queue_items      BeeQueueItem[]
   bee_call_logs        BeeCallLog[]
   bee_dnc_entries      BeeDncEntry[]
+  bee_minute_account   BeeMinuteAccount?
+  bee_minute_ledger    BeeMinuteLedger[]
 
 @@map("organizations")
 }
@@ -7103,6 +7105,7 @@ model BeeCallLog {
 
   organization      Organization  @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   queue_item        BeeQueueItem? @relation(fields: [queue_item_id], references: [id], onDelete: SetNull)
+  minute_ledger     BeeMinuteLedger[]
 
   @@index([organization_id, called_at])
   @@index([organization_id, agent_id, called_at])
@@ -7125,4 +7128,60 @@ model BeeDncEntry {
   @@unique([organization_id, phone_number])
   @@index([organization_id])
   @@map("bee_dnc_entries")
+}
+
+model BeePlan {
+  id              String             @id @db.VarChar(64)
+  name            String             @db.VarChar(80)
+  tier            Int                @default(1)
+  monthly_minutes Int
+  price_label     String             @default("") @db.VarChar(40)
+  active          Boolean            @default(true)
+  created_at      DateTime           @default(now())
+  updated_at      DateTime           @updatedAt
+
+  accounts        BeeMinuteAccount[]
+
+  @@map("bee_plans")
+}
+
+model BeeMinuteAccount {
+  organization_id             String       @id @db.Uuid
+  plan_id                     String       @default("pro") @db.VarChar(64)
+  period_start                DateTime
+  period_end                  DateTime
+  plan_minutes_total          Int          @default(600)
+  plan_minutes_used           Decimal      @default(0) @db.Decimal(12, 2)
+  bulk_minutes_balance        Decimal      @default(0) @db.Decimal(12, 2)
+  payg_enabled                Boolean      @default(false)
+  payg_rate_cents_per_min     Int          @default(15)
+  payg_cap_cents              Int?
+  payg_used_cents_this_period Int          @default(0)
+  updated_at                  DateTime     @updatedAt
+
+  organization                Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  plan                        BeePlan      @relation(fields: [plan_id], references: [id], onDelete: Restrict)
+
+  @@index([plan_id])
+  @@map("bee_minute_accounts")
+}
+
+model BeeMinuteLedger {
+  id              String       @id @default(uuid()) @db.Uuid
+  organization_id String       @db.Uuid
+  created_at      DateTime     @default(now())
+  type            String       @db.VarChar(32) // plan_grant | plan_reset | bulk_add | bulk_remove | call_debit | payg_charge | adjustment
+  bucket          String       @db.VarChar(16) // plan | bulk | payg
+  minutes_delta   Decimal      @default(0) @db.Decimal(12, 2)
+  cents_delta     Int          @default(0)
+  call_id         String?      @db.Uuid
+  actor           String       @default("system") @db.VarChar(120)
+  reason          String       @default("") @db.Text
+
+  organization    Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  call_log        BeeCallLog?  @relation(fields: [call_id], references: [id], onDelete: SetNull)
+
+  @@unique([call_id, bucket])
+  @@index([organization_id, created_at])
+  @@map("bee_minute_ledger")
 }

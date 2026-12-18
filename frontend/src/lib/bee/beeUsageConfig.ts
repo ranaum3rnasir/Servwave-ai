@@ -91,6 +91,20 @@ export interface UsageHistoryCycle {
   boughtExtraMinutes?: boolean;
 }
 
+export interface BeeUsageLedgerEntry {
+  id: string;
+  createdAt: string;
+  type: string;
+  bucket: string;
+  minutesDelta: number;
+  centsDelta: number;
+  callId?: string | null;
+  customerName?: string | null;
+  durationSeconds?: number | null;
+  actor: string;
+  reason: string;
+}
+
 export const BEE_USAGE_CONFIG = {
   minutesPerTier: 200,
   paygRatePerMinute: 0.15,
@@ -116,15 +130,15 @@ export const BEE_USAGE_CONFIG = {
  * - Extra minutes: light violet (used) -> dark violet (remaining)
  */
 export const BEE_USAGE_COLORS = {
-  planUsed: '#16A34A',
+  planUsed: '#EEF0F2',
   plan: '#16A34A',
-  planBg: '#16A34A',
-  extraUsed: '#7C3AED',
+  planBg: '#DCFCE7',
+  extraUsed: '#EEF0F2',
   extra: '#7C3AED',
-  extraBg: '#7C3AED',
+  extraBg: '#EDE9FE',
   payg: '#EA580C',
   paygBg: '#FDE3CC',
-  used: '#86EFAC',
+  used: '#EEF0F2',
 } as const;
 
 export const BEE_USAGE_COPY = {
@@ -492,173 +506,3 @@ export function recomputeBeeUsageStatus(usage: BeeUsage): BeeUsage {
 
   return next;
 }
-
-function makeFixture(overrides: Partial<BeeUsage> & { status: BeeUsageStatus }): BeeUsage {
-  const tier = overrides.plan?.tier ?? 3;
-  const includedMinutes = tier * BEE_USAGE_CONFIG.minutesPerTier;
-  const base: BeeUsage = {
-    cycle: {
-      start: 'Nov 15',
-      end: 'Dec 14',
-      dayOfCycle: 16,
-      daysInCycle: 30,
-      resetsAt: 'Dec 15',
-    },
-    plan: {
-      name: 'Pro',
-      tier,
-      includedMinutes,
-      usedMinutes: 297,
-    },
-    extra: {
-      availableMinutes: 0,
-      usedThisCycleMinutes: 0,
-    },
-    payg: {
-      enabled: false,
-      ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute,
-      capAmount: 0,
-      spentAmount: 0,
-      minutesLeftUnderCap: 0,
-    },
-    projection: {
-      projectedMinutes: 557,
-    },
-    queuedCalls: 0,
-    avgCallMinutes: 0.9,
-    canManage: true,
-    currency: 'USD',
-    paymentMethodLabel: 'Visa •••• 4242',
-    ...overrides,
-  };
-  return {
-    ...base,
-    cycle: { ...base.cycle, ...overrides.cycle },
-    plan: { ...base.plan, ...overrides.plan, includedMinutes },
-    extra: { ...base.extra, ...overrides.extra },
-    payg: {
-      ...base.payg,
-      ...overrides.payg,
-      minutesLeftUnderCap: (overrides.payg?.enabled ?? base.payg.enabled)
-        ? Math.max(
-            0,
-            Math.floor(
-              ((overrides.payg?.capAmount ?? base.payg.capAmount) -
-                (overrides.payg?.spentAmount ?? base.payg.spentAmount)) /
-                (overrides.payg?.ratePerMinute ?? base.payg.ratePerMinute)
-            )
-          )
-        : 0,
-    },
-    projection: { ...base.projection, ...overrides.projection },
-  };
-}
-
-export const BEE_USAGE_FIXTURES: Record<BeeUsageStatus, BeeUsage> = {
-  // Level 1: Plan only, 297 of 600 used, day 16 of 30 -> 303 plan min left, projected 557, On pace
-  on_pace: makeFixture({
-    status: 'on_pace',
-  }),
-  // Level 1: Plan only, projected > 600 -> Plan runs out on Dec 10
-  at_risk: makeFixture({
-    status: 'at_risk',
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 520 },
-    projection: { projectedMinutes: 690, runsOutOn: 'Dec 10' },
-  }),
-  // Level 2: Extra bought, plan fully used, 80 of 150 extra used -> 70 prepaid min left, Using extra minutes
-  using_extra: makeFixture({
-    status: 'using_extra',
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 },
-    extra: { availableMinutes: 70, usedThisCycleMinutes: 80 },
-    projection: { projectedMinutes: 710 },
-  }),
-  // Level 3: PAYG on, prepaid used up, $4.20 of $50 spent -> Using pay-as-you-go
-  billing_per_minute: makeFixture({
-    status: 'billing_per_minute',
-    statusSince: 'Dec 4',
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 },
-    extra: { availableMinutes: 0, usedThisCycleMinutes: 150 },
-    payg: {
-      enabled: true,
-      ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute,
-      capAmount: 50,
-      spentAmount: 4.2,
-      minutesLeftUnderCap: Math.floor((50 - 4.2) / BEE_USAGE_CONFIG.paygRatePerMinute),
-      billedMinutes: 28,
-      callsCount: 14,
-      startedOn: 'Dec 4',
-      dailySpend: [
-        { date: 'Dec 4', amount: 1.05 },
-        { date: 'Dec 5', amount: 1.2 },
-        { date: 'Dec 6', amount: 0.9 },
-        { date: 'Dec 7', amount: 1.05 },
-      ],
-      spendByAgent: [
-        { agentName: 'Warranty Outbound', amount: 2.55, calls: 8, minutes: 17 },
-        { agentName: 'Test', amount: 1.65, calls: 6, minutes: 11 },
-      ],
-      callLog: [
-        {
-          id: 'payg-1',
-          calledAt: 'Dec 7, 2:14 PM',
-          customerName: 'umer nasir1',
-          agentName: 'Warranty Outbound',
-          durationSeconds: 112,
-          billedMinutes: 2,
-          cost: 0.3,
-          outcome: 'INTERESTED_WARRANTY',
-        },
-        {
-          id: 'payg-2',
-          calledAt: 'Dec 7, 11:40 AM',
-          customerName: 'umer nasir1',
-          agentName: 'Test',
-          durationSeconds: 78,
-          billedMinutes: 2,
-          cost: 0.3,
-          outcome: 'CALLBACK_REQUESTED',
-        },
-      ],
-    },
-    projection: { projectedMinutes: 820, capReachedOn: 'Dec 13' },
-  }),
-  // Day 2 of cycle -> Too early to tell
-  too_early: makeFixture({
-    status: 'too_early',
-    cycle: { start: 'Dec 6', end: 'Jan 4', dayOfCycle: 2, daysInCycle: 30, resetsAt: 'Jan 5' },
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 35 },
-    projection: { projectedMinutes: 525 },
-  }),
-  paused_no_minutes: makeFixture({
-    status: 'paused_no_minutes',
-    statusSince: 'Dec 6',
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 },
-    extra: { availableMinutes: 0, usedThisCycleMinutes: 150 },
-    queuedCalls: 38,
-    projection: { projectedMinutes: 750 },
-  }),
-  paused_cap_reached: makeFixture({
-    status: 'paused_cap_reached',
-    statusSince: 'Dec 9',
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 },
-    extra: { availableMinutes: 0, usedThisCycleMinutes: 150 },
-    payg: {
-      enabled: true,
-      ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute,
-      capAmount: 50,
-      spentAmount: 50,
-      minutesLeftUnderCap: 0,
-      billedMinutes: 334,
-      callsCount: 162,
-      startedOn: 'Dec 1',
-    },
-    queuedCalls: 38,
-    projection: { projectedMinutes: 1084, capReachedOn: 'Dec 9' },
-  }),
-};
-
-export const MOCK_USAGE_HISTORY: UsageHistoryCycle[] = [
-  { cycleStart: 'Sep 15', usedMinutes: 410, boughtExtraMinutes: true },
-  { cycleStart: 'Oct 15', usedMinutes: 520, boughtExtraMinutes: true },
-  { cycleStart: 'Nov 15', usedMinutes: 557, boughtExtraMinutes: false },
-];

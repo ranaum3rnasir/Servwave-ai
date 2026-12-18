@@ -15,6 +15,7 @@ import {
   isBeeUsagePaused,
 } from '@/lib/bee/beeUsageConfig';
 import {
+  useBeeUsageLedgerQuery,
   usePurchaseBeePackMutation,
   useUpdateBeePaygMutation,
 } from '@/lib/api/beeUsage';
@@ -28,6 +29,7 @@ import {
 } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Switch } from '@/components/ui/switch';
+import { InfoTip } from './InfoTip';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/ui-kit/components/ui/sonner';
 import { cn } from '@/lib/utils';
@@ -69,6 +71,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   const navigate = useNavigate();
   const purchaseMutation = usePurchaseBeePackMutation();
   const updatePaygMutation = useUpdateBeePaygMutation();
+  const { data: ledgerEntries = [] } = useBeeUsageLedgerQuery(25);
 
   const paused = isBeeUsagePaused(usage.status);
   const canManage = usage.canManage;
@@ -150,16 +153,15 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   const handleConfirmPurchase = async () => {
     if (!confirmingPack) return;
     setActionError(null);
-    const wasPaused = isBeeUsagePaused(usage.status);
     try {
-      const updated = await purchaseMutation.mutateAsync(confirmingPack.id);
+      const res = await purchaseMutation.mutateAsync(confirmingPack.id);
       setConfirmingPack(null);
-      toast.success(`${formatMinutes(confirmingPack.minutes)} minutes added`);
-      if (wasPaused && !isBeeUsagePaused(updated.status)) {
-        toast.success(BEE_USAGE_COPY.resumedToast);
-      }
+      toast.success(
+        res.message ||
+          `Requested ${formatMinutes(confirmingPack.minutes)} extra minutes. An admin will add them via CLI.`
+      );
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Failed to complete purchase.');
+      setActionError(err instanceof Error ? err.message : 'Failed to submit minute request.');
     }
   };
 
@@ -199,34 +201,37 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
         {/* Balance Block (always visible) */}
         <div className="mx-6 mt-4 p-4 rounded-xl bg-[#F8FAFA] border border-border flex flex-col gap-2.5">
           <div className="flex items-baseline justify-between gap-3 flex-wrap">
-            <span className="text-[13px] text-text-secondary">{BEE_USAGE_COPY.balanceLabel}</span>
+            <span className="inline-flex items-center gap-1.5 text-[13px] text-text-secondary">
+              {BEE_USAGE_COPY.balanceLabel}
+              <InfoTip title={BEE_USAGE_COPY.balanceLabel} text={BEE_USAGE_COPY.balanceHint} />
+            </span>
             <strong className="text-2xl font-bold text-text-primary tabular-nums">
               {formatMinutes(availableNow)} min
             </strong>
           </div>
-          <div data-testid="modal-balance-bar" className="flex h-3.5 rounded-full overflow-hidden bg-border">
-            {calc.planUsed > 0 && (
-              <div
-                data-testid="modal-bar-plan-used"
-                style={{ width: `${planUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.planUsed }}
-              />
-            )}
+          <div data-testid="modal-balance-bar" className="flex h-3.5 rounded-full overflow-hidden bg-[#EEF0F2]">
             {calc.planRemaining > 0 && (
               <div
                 data-testid="modal-bar-plan-remaining"
                 style={{ width: `${planLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.plan }}
               />
             )}
-            {calc.extraTotal > 0 && calc.extraUsed > 0 && (
-              <div
-                data-testid="modal-bar-extra-used"
-                style={{ width: `${extraUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.extraUsed }}
-              />
-            )}
             {calc.extraTotal > 0 && calc.extraRemaining > 0 && (
               <div
                 data-testid="modal-bar-extra-remaining"
                 style={{ width: `${extraLeftPct}%`, backgroundColor: BEE_USAGE_COLORS.extra }}
+              />
+            )}
+            {calc.planUsed > 0 && (
+              <div
+                data-testid="modal-bar-plan-used"
+                style={{ width: `${planUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.planUsed }}
+              />
+            )}
+            {calc.extraTotal > 0 && calc.extraUsed > 0 && (
+              <div
+                data-testid="modal-bar-extra-used"
+                style={{ width: `${extraUsedPct}%`, backgroundColor: BEE_USAGE_COLORS.extraUsed }}
               />
             )}
           </div>
@@ -268,7 +273,6 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
               </span>
             )}
           </div>
-          <p className="m-0 text-xs text-text-secondary">{BEE_USAGE_COPY.balanceHint}</p>
         </div>
 
         {/* Tabs */}
@@ -297,17 +301,20 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
           <div className="flex-1 overflow-y-auto px-6 py-5 min-h-[320px]">
             {/* TAB 1: BUY MINUTES */}
             <TabsContent value="buy" className="mt-0 space-y-4">
-              <div>
+              <div className="flex items-center gap-1.5">
                 <h3 className="text-[15px] font-semibold text-text-primary m-0">
                   Buy extra minutes
                 </h3>
-                <p className="text-[13px] text-text-secondary mt-1 mb-0">
-                  {usage.status === 'at_risk'
-                    ? `You'll likely run out around ${usage.projection.runsOutOn || usage.cycle.end}.`
-                    : `At your current pace you'll use about ${formatMinutes(
-                        usage.projection.projectedMinutes
-                      )} minutes this cycle. You're covered.`}
-                </p>
+                <InfoTip
+                  title="Buy extra minutes"
+                  text={
+                    usage.status === 'at_risk'
+                      ? `You'll likely run out around ${usage.projection.runsOutOn || usage.cycle.end}.`
+                      : `At your current pace you'll use about ${formatMinutes(
+                          usage.projection.projectedMinutes
+                        )} minutes this cycle. You're covered.`
+                  }
+                />
               </div>
 
               <div
@@ -358,8 +365,8 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
               {confirmingPack && (
                 <div className="rounded-xl border border-[#0F3D3E]/30 bg-[#F0F7F6] p-3.5 flex items-center justify-between gap-3 flex-wrap">
                   <span className="text-xs font-semibold text-text-primary">
-                    Charge {formatWholeCurrency(confirmingPack.price, usage.currency)} to{' '}
-                    {usage.paymentMethodLabel || 'your card on file'}?
+                    Confirm purchase of {formatMinutes(confirmingPack.minutes)} extra minutes (
+                    {formatWholeCurrency(confirmingPack.price, usage.currency)})?
                   </span>
                   <div className="flex items-center gap-2">
                     <Button
@@ -635,19 +642,59 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
               </div>
 
               <div className="rounded-[10px] bg-[#F8FAFA] px-3.5 py-3 text-[13px] text-text-primary space-y-1">
-                <p className="m-0">
-                  Last {history.length} cycles:{' '}
-                  {history
-                    .map((h, i) =>
-                      i === history.length - 1
-                        ? `~${formatMinutes(h.usedMinutes)}`
-                        : formatMinutes(h.usedMinutes)
-                    )
-                    .join(', ')}{' '}
-                  min
-                </p>
+                {history.length > 0 ? (
+                  <p className="m-0">
+                    Current cycle usage:{' '}
+                    {history.map((h) => `${formatMinutes(h.usedMinutes)} min`).join(', ')}
+                  </p>
+                ) : (
+                  <p className="m-0 text-text-secondary">No cycle usage recorded yet.</p>
+                )}
                 {boughtExtraTwoCyclesInRow && (
                   <p className="m-0 text-text-secondary">{BEE_USAGE_COPY.repeatExtraHint}</p>
+                )}
+              </div>
+
+              {/* Usage Ledger */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-text-secondary m-0">
+                  Recent usage &amp; minute ledger
+                </h4>
+                {ledgerEntries.length === 0 ? (
+                  <p className="text-xs text-text-secondary m-0">
+                    No minute ledger entries recorded yet.
+                  </p>
+                ) : (
+                  <div className="border border-border rounded-xl overflow-hidden divide-y divide-border max-h-48 overflow-y-auto">
+                    {ledgerEntries.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="px-3 py-2 flex items-center justify-between gap-3 text-xs bg-white"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-text-primary truncate">
+                            {entry.customerName
+                              ? `${entry.customerName} (${entry.type})`
+                              : entry.reason || entry.type}
+                          </div>
+                          <div className="text-[11px] text-text-secondary">
+                            {new Date(entry.createdAt).toLocaleString()} · {entry.bucket}
+                          </div>
+                        </div>
+                        <span
+                          className={`font-semibold tabular-nums shrink-0 ${
+                            entry.minutesDelta > 0
+                              ? 'text-[#15803D]'
+                              : entry.minutesDelta < 0
+                              ? 'text-text-primary'
+                              : 'text-text-secondary'
+                          }`}
+                        >
+                          {entry.minutesDelta > 0 ? `+${entry.minutesDelta}` : entry.minutesDelta} min
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </TabsContent>
@@ -659,7 +706,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
             {!canManage
               ? BEE_USAGE_COPY.nonAdminFooter
               : tab === 'buy'
-              ? `Charged to ${usage.paymentMethodLabel || 'card on file'}`
+              ? ''
               : tab === 'payg'
               ? 'Changes apply right away'
               : 'Plan changes are made on the plan & billing page'}

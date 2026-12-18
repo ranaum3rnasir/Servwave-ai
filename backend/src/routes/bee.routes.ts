@@ -59,6 +59,10 @@ router.get('/status', ctrl.getBeeStatus);
 router.get('/activation-preview', requireBeeAdmin, ctrl.getBeeActivationPreview);
 router.put('/status', requireBeeAdmin, validate(ctrl.setBeeActiveSchema), ctrl.setBeeActive);
 router.get('/metrics', ctrl.getBeeMetrics);
+router.get('/usage', ctrl.getBeeUsage);
+router.get('/usage/ledger', ctrl.getBeeUsageLedger);
+router.put('/usage/payg', requireBeeAdmin, ctrl.updateBeePayg);
+router.post('/usage/request-pack', ctrl.requestBeeMinutePack);
 router.post('/needs-human/:id/resolve', ctrl.resolveNeedsHumanCall);
 router.get('/expiring-warranties', ctrl.getExpiringWarranties);
 router.post('/toggle-status', requireBeeAdmin, validate(ctrl.toggleStatusSchema), ctrl.toggleBeeStatus);
@@ -87,6 +91,7 @@ router.post('/agents', requireBeeAdmin, validate(ctrl.createBeeAgentSchema), ctr
 router.put('/agents/:id', requireBeeAdmin, ctrl.updateBeeAgent);
 router.delete('/agents/:id', requireBeeAdmin, ctrl.deleteBeeAgent);
 router.post('/agents/test-call', requireBeeAdmin, ctrl.triggerTestCall);
+router.post('/voices/preview', ctrl.previewBeeVoice);
 
 // 5. Warranty Plans
 router.get('/plans', ctrl.getBeePlans);

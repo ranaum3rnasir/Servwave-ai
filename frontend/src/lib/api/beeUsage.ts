@@ -1,14 +1,14 @@
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import api from '@/lib/api';
+import { supabase } from '@/lib/supabase';
 import {
   BEE_USAGE_CONFIG,
-  BEE_USAGE_FIXTURES,
   BeeUsage,
-  BeeUsageStatus,
-  MOCK_USAGE_HISTORY,
+  BeeUsageLedgerEntry,
   MinutePack,
   PlanOption,
   UsageHistoryCycle,
-  recomputeBeeUsageStatus,
 } from '@/lib/bee/beeUsageConfig';
 import { useAuthStore } from '@/stores/auth.store';
 import { isBeeAdminUser } from '@/lib/useIsBeeAllowed';
@@ -17,59 +17,36 @@ export const BEE_USAGE_QUERY_KEY = ['bee', 'usage'] as const;
 export const BEE_USAGE_PACKS_KEY = ['bee', 'usage', 'packs'] as const;
 export const BEE_USAGE_PLANS_KEY = ['bee', 'usage', 'plans'] as const;
 export const BEE_USAGE_HISTORY_KEY = ['bee', 'usage', 'history'] as const;
+export const BEE_USAGE_LEDGER_KEY = ['bee', 'usage', 'ledger'] as const;
 
-const VALID_STATUSES = new Set<BeeUsageStatus>([
-  'on_pace',
-  'at_risk',
-  'using_extra',
-  'billing_per_minute',
-  'too_early',
-  'paused_no_minutes',
-  'paused_cap_reached',
-]);
-
-let activeFixtureKey: BeeUsageStatus = 'on_pace';
-let inMemoryUsage: BeeUsage = structuredClone(BEE_USAGE_FIXTURES.on_pace);
-
-function syncFixtureFromLocation(): void {
-  if (typeof window === 'undefined') return;
-  const params = new URLSearchParams(window.location.search);
-  const param = params.get('beeUsage') as BeeUsageStatus | null;
-  if (param && VALID_STATUSES.has(param) && param !== activeFixtureKey) {
-    activeFixtureKey = param;
-    inMemoryUsage = structuredClone(BEE_USAGE_FIXTURES[param]);
-  }
+export interface LiveBeeUsageResponse extends BeeUsage {
+  canDial?: boolean;
+  canDialReason?: string;
+  plans?: Array<{
+    id: string;
+    name: string;
+    tier: number;
+    includedMinutes: number;
+    priceLabel: string;
+    isCurrent: boolean;
+  }>;
 }
 
 function resolveCanManage(): boolean {
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const adminOverride = params.get('beeAdmin');
-    if (adminOverride === 'false' || adminOverride === '0') return false;
-    if (adminOverride === 'true' || adminOverride === '1') return true;
-  }
   const user = typeof useAuthStore.getState === 'function' ? useAuthStore.getState().user : null;
-  return user ? isBeeAdminUser(user) : true;
+  return user ? isBeeAdminUser(user) : false;
 }
 
-/** Dev-only helper to switch fixtures programmatically (used in tests and dev tools). */
-export function setMockBeeUsageFixture(status: BeeUsageStatus): BeeUsage {
-  activeFixtureKey = status;
-  inMemoryUsage = structuredClone(BEE_USAGE_FIXTURES[status]);
-  return structuredClone(inMemoryUsage);
-}
-
-/**
- * Service layer for Bee usage, minute packs, and PAYG spend caps.
- * Currently backed by in-memory fixtures; swap implementation to real API calls later
- * without touching UI components.
- */
 export const beeUsageService = {
-  async getUsage(): Promise<BeeUsage> {
-    syncFixtureFromLocation();
+  async getUsage(): Promise<LiveBeeUsageResponse> {
+    const resp = await api.get<{ ok: boolean; usage: LiveBeeUsageResponse }>('/api/ai-farm/bee/usage');
+    const usage = resp.data?.usage;
+    if (!usage || !usage.plan || !usage.cycle || !usage.payg || !usage.extra) {
+      throw new Error('Invalid Bee usage response');
+    }
     return {
-      ...structuredClone(inMemoryUsage),
-      canManage: resolveCanManage(),
+      ...usage,
+      canManage: usage.canManage ?? resolveCanManage(),
     };
   },
 
@@ -78,8 +55,17 @@ export const beeUsageService = {
   },
 
   async getPlans(): Promise<PlanOption[]> {
-    syncFixtureFromLocation();
-    const currentTier = inMemoryUsage.plan.tier;
+    const usage = await this.getUsage();
+    if (Array.isArray(usage.plans) && usage.plans.length > 0) {
+      return usage.plans.map((p) => ({
+        name: p.name,
+        tier: p.tier,
+        includedMinutes: p.includedMinutes,
+        priceLabel: p.priceLabel,
+        isCurrent: p.isCurrent,
+      }));
+    }
+    const currentTier = usage.plan.tier;
     return BEE_USAGE_CONFIG.planDefinitions.map((p) => ({
       name: p.name,
       tier: p.tier,
@@ -89,54 +75,86 @@ export const beeUsageService = {
     }));
   },
 
+  async getLedger(limit: number = 50): Promise<BeeUsageLedgerEntry[]> {
+    const resp = await api.get<{ ok: boolean; entries: BeeUsageLedgerEntry[] }>(
+      '/api/ai-farm/bee/usage/ledger',
+      { params: { limit } }
+    );
+    return resp.data.entries ?? [];
+  },
+
   async getUsageHistory(cycles: number = 3): Promise<UsageHistoryCycle[]> {
-    return MOCK_USAGE_HISTORY.slice(-cycles).map((h) => ({ ...h }));
+    const entries = await this.getLedger(100);
+    if (entries.length === 0) return [];
+    const totalUsed = entries
+      .filter((e) => e.type === 'call_debit' || e.type === 'payg_charge')
+      .reduce((s, e) => s + Math.abs(e.minutesDelta), 0);
+    const boughtExtra = entries.some((e) => e.type === 'bulk_add');
+    return [{ cycleStart: 'Current cycle', usedMinutes: totalUsed, boughtExtraMinutes: boughtExtra }].slice(-cycles);
   },
 
-  async purchasePack(packId: string): Promise<BeeUsage> {
+  async requestPack(packId: string): Promise<{ requested: boolean; message: string }> {
     const pack = BEE_USAGE_CONFIG.packs.find((p) => p.id === packId);
-    if (!pack) {
-      throw new Error('Selected minute pack was not found.');
-    }
-    inMemoryUsage = recomputeBeeUsageStatus({
-      ...inMemoryUsage,
-      extra: {
-        ...inMemoryUsage.extra,
-        availableMinutes: inMemoryUsage.extra.availableMinutes + pack.minutes,
-      },
-    });
-    return {
-      ...structuredClone(inMemoryUsage),
-      canManage: resolveCanManage(),
-    };
+    const resp = await api.post<{ ok: boolean; requested: boolean; message: string }>(
+      '/api/ai-farm/bee/usage/request-pack',
+      { packId, minutes: pack?.minutes }
+    );
+    return { requested: resp.data.requested, message: resp.data.message };
   },
 
-  async updatePaygSettings(input: { enabled: boolean; capAmount: number }): Promise<BeeUsage> {
-    if (input.enabled && input.capAmount < inMemoryUsage.payg.spentAmount) {
-      throw new Error(
-        `Cap can't be lower than the $${inMemoryUsage.payg.spentAmount.toFixed(2)} already used this cycle.`
-      );
-    }
-    inMemoryUsage = recomputeBeeUsageStatus({
-      ...inMemoryUsage,
-      payg: {
-        ...inMemoryUsage.payg,
+  async updatePaygSettings(input: { enabled: boolean; capAmount: number }): Promise<LiveBeeUsageResponse> {
+    const resp = await api.put<{ ok: boolean; usage: LiveBeeUsageResponse }>(
+      '/api/ai-farm/bee/usage/payg',
+      {
         enabled: input.enabled,
-        capAmount: input.enabled ? input.capAmount : 0,
-      },
-    });
-    return {
-      ...structuredClone(inMemoryUsage),
-      canManage: resolveCanManage(),
-    };
+        capAmount: input.enabled ? input.capAmount : null,
+      }
+    );
+    return resp.data.usage;
   },
 };
 
 export function useBeeUsageQuery() {
+  const queryClient = useQueryClient();
+  const orgId = useAuthStore((s) => s.user?.organization_id);
+
+  useEffect(() => {
+    if (!orgId || typeof supabase?.channel !== 'function') return;
+
+    try {
+      const channel = supabase
+        .channel(`bee-minutes-${orgId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'bee_minute_accounts',
+            filter: `organization_id=eq.${orgId}`,
+          },
+          () => {
+            void queryClient.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
+            void queryClient.invalidateQueries({ queryKey: BEE_USAGE_LEDGER_KEY });
+          }
+        )
+        .subscribe();
+
+      return () => {
+        try {
+          if (channel) void supabase.removeChannel(channel);
+        } catch {
+          // ignore cleanup errors
+        }
+      };
+    } catch {
+      return undefined;
+    }
+  }, [orgId, queryClient]);
+
   return useQuery({
     queryKey: BEE_USAGE_QUERY_KEY,
     queryFn: () => beeUsageService.getUsage(),
-    refetchInterval: 60_000,
+    refetchInterval: 15_000,
     refetchOnWindowFocus: true,
   });
 }
@@ -162,25 +180,31 @@ export function useBeeUsageHistoryQuery(cycles: number = 3) {
   });
 }
 
+export function useBeeUsageLedgerQuery(limit: number = 50) {
+  return useQuery({
+    queryKey: [...BEE_USAGE_LEDGER_KEY, limit],
+    queryFn: () => beeUsageService.getLedger(limit),
+  });
+}
+
 export function usePurchaseBeePackMutation() {
-  const qc = useQueryClient();
+  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (packId: string) => beeUsageService.purchasePack(packId),
-    onSuccess: (updated) => {
-      qc.setQueryData(BEE_USAGE_QUERY_KEY, updated);
-      qc.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
+    mutationFn: (packId: string) => beeUsageService.requestPack(packId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
     },
   });
 }
 
 export function useUpdateBeePaygMutation() {
-  const qc = useQueryClient();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: { enabled: boolean; capAmount: number }) =>
       beeUsageService.updatePaygSettings(input),
     onSuccess: (updated) => {
-      qc.setQueryData(BEE_USAGE_QUERY_KEY, updated);
-      qc.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
+      queryClient.setQueryData(BEE_USAGE_QUERY_KEY, updated);
+      void queryClient.invalidateQueries({ queryKey: BEE_USAGE_LEDGER_KEY });
     },
   });
 }

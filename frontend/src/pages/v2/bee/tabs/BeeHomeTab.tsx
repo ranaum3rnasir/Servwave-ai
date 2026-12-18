@@ -7,7 +7,6 @@ import { useContactPolicyInput } from '@/components/contact/useContactPolicyInpu
 import { useAgentStatus } from '@/lib/ai-center/agentStatus';
 import { formatSnakeCase } from '@/lib/utils';
 import {
-  Users,
   PhoneIncoming,
   ListOrdered,
   AlertTriangle,
@@ -24,7 +23,6 @@ import {
   ArrowUpRight,
   TrendingUp,
   TrendingDown,
-  ClipboardList,
   CheckCircle2,
   Check,
 } from 'lucide-react';
@@ -42,11 +40,11 @@ import {
 import { token } from '@/design-system';
 import { useBeeUsageQuery } from '@/lib/api/beeUsage';
 import { beeApi, type BeeJobTypeResponsiveness, type BeeMetricsResponse } from '@/lib/api/bee';
-import { BeeUsageMeterCard } from '../components/BeeUsageMeterCard';
 import { BeePaygTrackerCard } from '../components/BeePaygTrackerCard';
-import { BeeOwnerGraphs } from '../components/BeeOwnerGraphs';
+import { BeeOwnerGraphs, CallOutcomesAtAGlanceCard } from '../components/BeeOwnerGraphs';
 import JobTypeResponsiveness, { type JobTypeStat } from '../components/JobTypeResponsiveness';
 import { BeeOpportunitiesByAgentCard } from '../components/BeeOpportunitiesByAgentCard';
+import { UpcomingExpiringWarrantiesCard } from '../components/UpcomingExpiringWarrantiesCard';
 import { BeeDateRangeChip, formatBeeDateRangeLabel } from '../components/BeeDateRangeChip';
 import {
   CallsPerDayChart,
@@ -63,7 +61,7 @@ function toLocalYmd(d: Date): string {
 }
 
 function buildCallsPerDayRows(
-  raw: Array<{ date: string; dayLabel?: string; outcomes?: Record<string, number> }>,
+  raw: Array<{ date: string; ymd?: string; dayLabel?: string; outcomes?: Record<string, number> }>,
   rangeEndIso?: string
 ): DayRow[] {
   if (!raw || raw.length === 0) return [];
@@ -72,7 +70,7 @@ function buildCallsPerDayRows(
 
   const byYmd = new Map<string, DayRow>();
   raw.forEach((item, idx) => {
-    let ymd = item.date;
+    let ymd = item.ymd && /^\d{4}-\d{2}-\d{2}$/.test(item.ymd) ? item.ymd : item.date;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
       const d = new Date(safeEnd);
       d.setDate(d.getDate() - (raw.length - 1 - idx));
@@ -121,12 +119,7 @@ export interface BeeHomeTabProps {
 }
 
 export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavigate }) => {
-  const {
-    data: beeUsage,
-    isLoading: isUsageLoading,
-    isError: isUsageError,
-    refetch: refetchUsage,
-  } = useBeeUsageQuery();
+  const { data: beeUsage } = useBeeUsageQuery();
   const {
     metrics,
     calls,
@@ -319,9 +312,9 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
         </div>
       </div>
 
-      {/* Top Summary: 3x2 KPI Cards (2/3) + Bee Usage Meter Card (1/3) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-        <div className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3.5 auto-rows-fr">
+      {/* Top Summary: 3x2 KPI Cards (1/2) + Outcome at a Glance Card (1/2) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 auto-rows-fr">
           {(() => {
             const activeRange = metrics?.range ?? homeDateRange;
             const periodDays = metrics?.periodDays ?? metrics?.ownerAnalytics?.nonConversionSummary?.periodDays;
@@ -338,25 +331,15 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 : rangeDaysMatch
                 ? `vs prev ${rangeDaysMatch[1]} days`
                 : `vs prev ${activeRange}`;
+            const calledVal = metrics?.kpis?.customersCalled?.value ?? funnel?.totalCalls ?? 0;
+            const reachedVal = metrics?.kpis?.reached?.value ?? funnel?.reached ?? 0;
+            const tasksCreatedVal = metrics?.kpis?.tasksCreated?.value ?? 0;
+            const tasksClosedVal = metrics?.kpis?.tasksClosed?.value ?? 0;
             return [
-              {
-                key: 'customersCalled',
-                label: 'Customers called',
-                value: metrics?.kpis?.customersCalled?.value ?? funnel?.totalCalls ?? 0,
-                deltaPct: metrics?.kpis?.customersCalled?.deltaPct,
-                prevValue: metrics?.kpis?.customersCalled?.prevValue,
-                icon: Users,
-                iconWrapClass: 'bg-[#E6F4F1] text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300',
-                isDanger: false,
-                onActivate: () => {
-                  setCallsFilterOutcome('all');
-                  setActiveTab('calls');
-                },
-              },
               {
                 key: 'reached',
                 label: 'Reached',
-                value: metrics?.kpis?.reached?.value ?? funnel?.reached ?? 0,
+                value: `${reachedVal}/${calledVal}`,
                 deltaPct: metrics?.kpis?.reached?.deltaPct,
                 prevValue: metrics?.kpis?.reached?.prevValue,
                 icon: PhoneIncoming,
@@ -419,22 +402,9 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
                 },
               },
               {
-                key: 'tasksCreated',
-                label: 'Tasks created',
-                value: metrics?.kpis?.tasksCreated?.value ?? 0,
-                deltaPct: metrics?.kpis?.tasksCreated?.deltaPct,
-                prevValue: metrics?.kpis?.tasksCreated?.prevValue,
-                icon: ClipboardList,
-                iconWrapClass: 'bg-[#EDE9FE] text-[#6D28D9] dark:bg-violet-950/60 dark:text-violet-300',
-                isWarning: false,
-                onActivate: () => {
-                  if (onNavigate) onNavigate('/tasks');
-                },
-              },
-              {
                 key: 'tasksClosed',
                 label: 'Tasks closed',
-                value: metrics?.kpis?.tasksClosed?.value ?? 0,
+                value: `${tasksClosedVal}/${tasksCreatedVal}`,
                 deltaPct: metrics?.kpis?.tasksClosed?.deltaPct,
                 prevValue: metrics?.kpis?.tasksClosed?.prevValue,
                 icon: CheckCircle2,
@@ -549,13 +519,14 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
           })()}
         </div>
 
-        <BeeUsageMeterCard
-          usage={beeUsage}
-          isLoading={isUsageLoading}
-          isError={isUsageError}
-          onRetry={() => refetchUsage()}
-          onOpenModal={() => onOpenUsageModal?.()}
-          className="h-full justify-between"
+        <CallOutcomesAtAGlanceCard
+          metrics={metrics}
+          isLoading={isLoading && !metrics}
+          dateRange={homeDateRange}
+          onFilterCallLogs={(outcome) => {
+            setCallsFilters({ agent: 'all', outcome });
+            setActiveTab('calls');
+          }}
         />
       </div>
 
@@ -760,7 +731,7 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
         )}
       />
 
-      {/* Row 2: Opportunities by agent */}
+      {/* Row 2: Opportunities by agent + Upcoming expiring warranties */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         <BeeOpportunitiesByAgentCard
           data={metrics?.opportunitiesByAgent}
@@ -771,6 +742,16 @@ export const BeeHomeTab: React.FC<BeeHomeTabProps> = ({ onOpenUsageModal, onNavi
             setCallsFilters({ agent: agentId || 'all', outcome });
             setActiveTab('calls');
           }}
+        />
+        <UpcomingExpiringWarrantiesCard
+          onNavigateToQueue={(href) => {
+            if (onNavigate) {
+              onNavigate(href);
+              return;
+            }
+            setActiveTab('calls');
+          }}
+          onOpenSettings={() => setActiveTab('setup')}
         />
       </div>
     </div>
