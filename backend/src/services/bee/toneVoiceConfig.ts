@@ -17,85 +17,27 @@ export interface ToneVoiceProfile {
   buildPreviewText: (personaName: string, companyName: string) => string;
 }
 
+export const DEFAULT_BEE_TONE = 'Professional, warm, friendly, and understanding';
+
 export const TONE_VOICE_PROFILES: readonly ToneVoiceProfile[] = [
   {
-    key: 'warm',
-    label: 'Warm, consultative, empathetic',
+    key: 'default',
+    label: DEFAULT_BEE_TONE,
     voiceSettings: {
-      stability: 0.48,
-      similarityBoost: 0.75,
-      style: 0.4,
-      speed: 0.97,
-      useSpeakerBoost: true,
-    },
-    fallbackRate: 0.96,
-    fallbackPitchOffset: 0.03,
-    buildPreviewText: (persona, company) =>
-      `Hi there, this is ${persona} calling from ${company}. I just wanted to gently check in on your recent service and make sure everything is running smoothly and covered for peace of mind.`,
-  },
-  {
-    key: 'professional',
-    label: 'Professional, direct, concise',
-    voiceSettings: {
-      stability: 0.8,
-      similarityBoost: 0.8,
-      style: 0.1,
-      speed: 1.05,
-      useSpeakerBoost: true,
-    },
-    fallbackRate: 1.06,
-    fallbackPitchOffset: -0.02,
-    buildPreviewText: (persona, company) =>
-      `Hello, this is ${persona} with ${company}. I am calling regarding your upcoming warranty expiration and can review your coverage options in under a minute.`,
-  },
-  {
-    key: 'friendly',
-    label: 'Friendly, energetic, proactive',
-    voiceSettings: {
-      stability: 0.35,
-      similarityBoost: 0.75,
-      style: 0.7,
-      speed: 1.1,
-      useSpeakerBoost: true,
-    },
-    fallbackRate: 1.1,
-    fallbackPitchOffset: 0.08,
-    buildPreviewText: (persona, company) =>
-      `Hey! This is ${persona} over at ${company}! I have great news—you are eligible for our loyalty warranty extension with some awesome perks and priority protection!`,
-  },
-  {
-    key: 'supportive',
-    label: 'Supportive, reassuring, patient',
-    voiceSettings: {
-      stability: 0.65,
+      stability: 0.62,
       similarityBoost: 0.8,
       style: 0.3,
-      speed: 0.9,
+      speed: 1.0,
       useSpeakerBoost: true,
     },
-    fallbackRate: 0.9,
-    fallbackPitchOffset: -0.01,
+    fallbackRate: 1.0,
+    fallbackPitchOffset: 0.0,
     buildPreviewText: (persona, company) =>
-      `Hello, this is ${persona} from ${company}. Please take your time—I am just calling to walk you through your warranty coverage clearly and answer any questions, with no rush at all.`,
+      `Hello, this is ${persona} calling from ${company}. I'm reaching out to check in on your recent service and help you review your warranty coverage options.`,
   },
 ] as const;
 
-export function resolveToneVoiceProfile(tone?: string | null): ToneVoiceProfile {
-  const normalized = (tone || '').toLowerCase().trim();
-  if (!normalized) return TONE_VOICE_PROFILES[0];
-
-  const exact = TONE_VOICE_PROFILES.find((p) => p.label.toLowerCase() === normalized);
-  if (exact) return exact;
-
-  if (normalized.includes('professional') || normalized.includes('direct') || normalized.includes('concise')) {
-    return TONE_VOICE_PROFILES[1];
-  }
-  if (normalized.includes('friendly') || normalized.includes('energetic') || normalized.includes('proactive')) {
-    return TONE_VOICE_PROFILES[2];
-  }
-  if (normalized.includes('supportive') || normalized.includes('reassuring') || normalized.includes('patient')) {
-    return TONE_VOICE_PROFILES[3];
-  }
+export function resolveToneVoiceProfile(_tone?: string | null): ToneVoiceProfile {
   return TONE_VOICE_PROFILES[0];
 }
 

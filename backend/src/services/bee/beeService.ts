@@ -3298,7 +3298,7 @@ export class BeeService {
     const tone =
       body.tone !== undefined
         ? body.tone
-        : normalizedExisting?.tone || 'Warm, helpful, and consultative';
+        : normalizedExisting?.tone || 'Professional, warm, friendly, and understanding';
 
     let parsedBodyFlow = body.flow;
     if (typeof parsedBodyFlow === 'string') {

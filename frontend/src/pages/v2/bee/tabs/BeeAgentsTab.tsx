@@ -303,28 +303,7 @@ export const ELEVENLABS_VAPI_VOICES: ElevenLabsVoiceOption[] = [
 
 export const DEFAULT_ELEVENLABS_VOICE: ElevenLabsVoiceOption = ELEVENLABS_VAPI_VOICES[0]!;
 
-const TONE_OPTIONS = [
-  {
-    value: 'Warm, consultative, empathetic',
-    label: 'Warm, consultative, empathetic',
-    rule: 'Speak with genuine warmth, empathy, and active listening. Validate customer comments, never pressure or hurry them, and frame warranty plans as protective peace-of-mind.',
-  },
-  {
-    value: 'Professional, direct, concise',
-    label: 'Professional, direct, concise',
-    rule: 'Maintain a direct, concise, and professional tone. Get straight to key facts and coverage dates, speak clearly, and avoid filler or unnecessary small talk.',
-  },
-  {
-    value: 'Friendly, energetic, proactive',
-    label: 'Friendly, energetic, proactive',
-    rule: 'Use a friendly, upbeat, and proactive energy. Radiate positive enthusiasm, highlight renewal perks and discounts with optimism.',
-  },
-  {
-    value: 'Supportive, reassuring, patient',
-    label: 'Supportive, reassuring, patient',
-    rule: 'Adopt a reassuring, patient, and supportive manner. Explain technical terms simply, speak calmly, and prioritize the customer’s comfort and reassurance.',
-  },
-];
+const DEFAULT_BEE_TONE = 'Professional, warm, friendly, and understanding';
 
 export const resolveVoiceForAgent = (agent: BeeAgentItem): ElevenLabsVoiceOption => {
   return (
@@ -376,7 +355,6 @@ export const BeeAgentsTab: React.FC = () => {
   const [name, setName] = useState('Commercial Care - Fire Doors');
   const [personaName, setPersonaName] = useState(DEFAULT_ELEVENLABS_VOICE.name);
   const [voiceId, setVoiceId] = useState(DEFAULT_ELEVENLABS_VOICE.id);
-  const [tone, setTone] = useState('Warm, consultative, empathetic');
   const [isActive, setIsActive] = useState(true);
 
   // Voice Preview State
@@ -699,10 +677,10 @@ export const BeeAgentsTab: React.FC = () => {
     setPlayingVoiceId(null);
   };
 
-  // Tone-aware Voice Preview Playback (ElevenLabs TTS -> static sample / speech fallback)
-  const handlePlayVoicePreview = async (
+  // Voice Preview Playback (plays real ElevenLabs voice sample; browser speech fallback if audio fails)
+  const handlePlayVoicePreview = (
     voice: ElevenLabsVoiceOption,
-    opts?: { tone?: string; personaName?: string; previewKey?: string }
+    opts?: { personaName?: string; previewKey?: string }
   ) => {
     const key = opts?.previewKey ?? voice.id;
     if (playingVoiceId === key || loadingVoicePreviewKey === key) {
@@ -712,95 +690,22 @@ export const BeeAgentsTab: React.FC = () => {
 
     stopVoicePreview();
     const reqSeq = previewRequestSeqRef.current;
-    const activeTone = opts?.tone ?? tone;
     const activePersona = opts?.personaName ?? personaName;
     setLoadingVoicePreviewKey(key);
 
-    try {
-      const res = await beeApi.previewVoice({
-        voiceId: voice.id,
-        tone: activeTone,
-        personaName: activePersona || voice.name,
-        companyName: agentCompanyName || undefined,
-      });
-
-      if (reqSeq !== previewRequestSeqRef.current) return;
-
-      if (res.ok) {
-        const objectUrl = URL.createObjectURL(res.audioBlob);
-        previewObjectUrlRef.current = objectUrl;
-        const audio = new Audio(objectUrl);
-        audioPreviewRef.current = audio;
-        audio.onplaying = () => {
-          if (reqSeq !== previewRequestSeqRef.current) {
-            audio.pause();
-            return;
-          }
-          setLoadingVoicePreviewKey(null);
-          setPlayingVoiceId(key);
-        };
-        audio.onended = () => {
-          if (previewObjectUrlRef.current === objectUrl) {
-            URL.revokeObjectURL(objectUrl);
-            previewObjectUrlRef.current = null;
-          }
-          setLoadingVoicePreviewKey(null);
-          setPlayingVoiceId(null);
-        };
-        audio.onerror = () => {
-          if (previewObjectUrlRef.current === objectUrl) {
-            URL.revokeObjectURL(objectUrl);
-            previewObjectUrlRef.current = null;
-          }
-          playFallbackSpeech(voice, {
-            tone: activeTone,
-            personaName: activePersona,
-            customText: undefined,
-            previewKey: key,
-            reqSeq,
-          });
-        };
-        await audio.play();
-        return;
-      }
-
-      playFallbackSpeech(voice, {
-        tone: activeTone,
-        personaName: activePersona,
-        customText: res.previewText,
-        previewKey: key,
-        reqSeq,
-      });
-    } catch {
-      if (reqSeq !== previewRequestSeqRef.current) return;
-      playFallbackSpeech(voice, {
-        tone: activeTone,
-        personaName: activePersona,
-        previewKey: key,
-        reqSeq,
-      });
-    }
+    playFallbackSpeech(voice, {
+      personaName: activePersona,
+      previewKey: key,
+      reqSeq,
+    });
   };
 
   const playFallbackSpeech = (
     voice: ElevenLabsVoiceOption,
-    opts?: { tone?: string; personaName?: string; customText?: string; previewKey?: string; reqSeq?: number }
+    opts?: { personaName?: string; customText?: string; previewKey?: string; reqSeq?: number }
   ) => {
     const key = opts?.previewKey ?? voice.id;
     const reqSeq = opts?.reqSeq ?? previewRequestSeqRef.current;
-    const t = (opts?.tone || '').toLowerCase();
-    const rate = t.includes('friendly') || t.includes('energetic')
-      ? 1.1
-      : t.includes('professional') || t.includes('concise')
-      ? 1.05
-      : t.includes('supportive') || t.includes('patient')
-      ? 0.9
-      : 0.97;
-    const pitchDelta = t.includes('friendly') || t.includes('energetic')
-      ? 0.08
-      : t.includes('supportive') || t.includes('patient')
-      ? -0.02
-      : 0.02;
 
     const speakWithBrowser = () => {
       if (reqSeq !== previewRequestSeqRef.current) return;
@@ -812,8 +717,8 @@ export const BeeAgentsTab: React.FC = () => {
           opts?.customText ||
           `Hi, this is ${speaker} calling on behalf of ${company}. I am checking in on your recent warranty service.`;
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.pitch = (voice.gender === 'Female' ? 1.15 : 0.92) + pitchDelta;
-        utterance.rate = rate;
+        utterance.pitch = voice.gender === 'Female' ? 1.15 : 0.92;
+        utterance.rate = 1.0;
         utterance.onstart = () => {
           if (reqSeq !== previewRequestSeqRef.current) {
             window.speechSynthesis.cancel();
@@ -842,7 +747,6 @@ export const BeeAgentsTab: React.FC = () => {
     if (voice.previewUrl) {
       const audio = new Audio(voice.previewUrl);
       audio.preload = 'auto';
-      audio.playbackRate = rate;
       audioPreviewRef.current = audio;
       audio.onplaying = () => {
         if (reqSeq !== previewRequestSeqRef.current) {
@@ -877,7 +781,6 @@ export const BeeAgentsTab: React.FC = () => {
     setName('Warranty Care Specialist');
     setVoiceId(DEFAULT_ELEVENLABS_VOICE.id);
     setPersonaName(DEFAULT_ELEVENLABS_VOICE.name);
-    setTone('Warm, consultative, empathetic');
     setIsActive(true);
     setSelectedJobFields([...DEFAULT_JOB_CONTEXT_FIELDS]);
     setConversationFlow({ ...DEFAULT_CONVERSATION_FLOW });
@@ -907,7 +810,6 @@ export const BeeAgentsTab: React.FC = () => {
     const resolvedVoice = matchedVoice || DEFAULT_ELEVENLABS_VOICE;
     setVoiceId(resolvedVoice.id);
     setPersonaName(agent.persona_name?.trim() || resolvedVoice.name);
-    setTone(agent.tone || 'Warm, consultative, empathetic');
     setIsActive(agent.is_active ?? true);
     setSelectedJobFields(
       Array.isArray(agent.job_context_fields) && agent.job_context_fields.length > 0
@@ -942,7 +844,7 @@ export const BeeAgentsTab: React.FC = () => {
         voice_id: agent.voice_id || DEFAULT_ELEVENLABS_VOICE.id,
         language: 'English',
         languages: ['English'],
-        tone: agent.tone || 'Warm, consultative, empathetic',
+        tone: DEFAULT_BEE_TONE,
         is_active: false,
         version: '0',
         job_context_fields: agent.job_context_fields || DEFAULT_JOB_CONTEXT_FIELDS,
@@ -1098,7 +1000,7 @@ export const BeeAgentsTab: React.FC = () => {
         voice_id: voiceId,
         language: 'English',
         languages: ['English'],
-        tone,
+        tone: DEFAULT_BEE_TONE,
         voice_engine: engineProvider || 'vapi',
         is_active: targetIsActive,
         job_context_fields: finalJobFields,
@@ -1255,7 +1157,7 @@ export const BeeAgentsTab: React.FC = () => {
       customer_phone: formatPhone(j.customer_phone) || '(555) 000-0000',
       company_name: agentCompanyName || 'ServWave',
       agent_persona: ELEVENLABS_VAPI_VOICES.find((v) => v.id === voiceId)?.name || 'Rachel',
-      agent_tone: tone,
+      agent_tone: DEFAULT_BEE_TONE,
       agent_language: 'English',
       job_number: formatJobNumber(j.job_number) || 'JOB-1001',
       job_type: j.job_type || 'General Service',
@@ -1299,7 +1201,6 @@ export const BeeAgentsTab: React.FC = () => {
     selectedJobFields,
     agentCompanyName,
     voiceId,
-    tone,
     conversationFlow,
     selectedPlans,
     discountOffer,
@@ -1459,7 +1360,6 @@ export const BeeAgentsTab: React.FC = () => {
                     type="button"
                     onClick={() =>
                       handlePlayVoicePreview(agentVoice, {
-                        tone: agent.tone,
                         personaName: agent.persona_name,
                         previewKey: agent.id,
                       })
@@ -1678,7 +1578,6 @@ export const BeeAgentsTab: React.FC = () => {
                       type="button"
                       onClick={() =>
                         handlePlayVoicePreview(selectedVoice, {
-                          tone,
                           personaName,
                           previewKey: 'modal',
                         })
@@ -1724,25 +1623,6 @@ export const BeeAgentsTab: React.FC = () => {
                       <SelectItem value="English" className="text-xs">
                         English (United States)
                       </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Tone Selection */}
-                <div>
-                  <Label className="text-xs font-bold text-slate-900 block mb-1.5">
-                    Tone
-                  </Label>
-                  <Select value={tone} onValueChange={setTone}>
-                    <SelectTrigger className="h-10 text-xs rounded-lg border-slate-200">
-                      <SelectValue placeholder="Select tone" />
-                    </SelectTrigger>
-                    <SelectContent className="z-[160]">
-                      {TONE_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value} className="text-xs">
-                          {opt.label}
-                        </SelectItem>
-                      ))}
                     </SelectContent>
                   </Select>
                 </div>

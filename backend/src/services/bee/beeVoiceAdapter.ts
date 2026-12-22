@@ -184,7 +184,7 @@ export class BeeVoiceAdapter {
   } {
     const companyName = payload.companyName || 'Our Service Team';
     const persona = payload.agentPersona || 'Emma';
-    const tone = payload.agentTone || 'Warm, helpful, and consultative';
+    const tone = 'Professional, warm, friendly, and understanding';
     const language = payload.agentLanguage || 'English (US)';
     const tradeFocus = payload.tradeFocus || payload.jobType || 'General Service';
 
@@ -521,7 +521,7 @@ export class BeeVoiceAdapter {
         customerName: '{{customer_name}}',
         companyName,
         agentPersona: agent.persona_name || 'Emma',
-        agentTone: agent.tone || 'Warm, helpful, and consultative',
+        agentTone: 'Professional, warm, friendly, and understanding',
         agentLanguage: agent.language || 'English (US)',
         tradeFocus: agent.trade_focus || 'General Service',
         jobNumber: '{{job_number}}',
@@ -552,7 +552,7 @@ export class BeeVoiceAdapter {
       voiceId: agent.voice_id || 'bxiObU1YDrf7lrFAyV99',
       tradeFocus: agent.trade_focus || 'General Service',
       language: agent.language || 'English (US)',
-      tone: agent.tone || 'Warm, helpful, and consultative',
+      tone: 'Professional, warm, friendly, and understanding',
       firstMessage,
       systemPrompt,
     };
@@ -736,7 +736,7 @@ export class BeeVoiceAdapter {
         voiceId: payload.voiceId || 'bxiObU1YDrf7lrFAyV99',
         tradeFocus: payload.tradeFocus || 'General Service',
         language: payload.agentLanguage || 'English (US)',
-        tone: payload.agentTone || 'Warm, helpful, and consultative',
+        tone: 'Professional, warm, friendly, and understanding',
         firstMessage,
         systemPrompt: mergedPrompt,
       },
