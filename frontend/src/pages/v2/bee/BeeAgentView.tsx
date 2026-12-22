@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from '@/ui-kit/components/ui/sonner';
 import { useBeeStore } from '@/stores/beeStore';
 import { BeeHomeTab } from './tabs/BeeHomeTab';
 import { BeeCallLogTab } from './tabs/BeeCallLogTab';
@@ -12,6 +14,8 @@ import { BeeSetupTab } from './tabs/BeeSetupTab';
 import { BeeCallDrawer } from './components/BeeCallDrawer';
 import { BeeUsageModal } from './components/BeeUsageModal';
 import {
+  BEE_USAGE_LEDGER_KEY,
+  BEE_USAGE_QUERY_KEY,
   useBeeMinutePacksQuery,
   useBeeUsageQuery,
 } from '@/lib/api/beeUsage';
@@ -40,6 +44,7 @@ import { cn } from '@/lib/utils';
 
 export const BeeAgentView: React.FC = () => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     activeTab,
@@ -75,6 +80,22 @@ export const BeeAgentView: React.FC = () => {
       setActiveTab('calls');
     }
   }, [searchParams, activeTab, setActiveTab]);
+
+  React.useEffect(() => {
+    const usageParam = searchParams.get('usage');
+    if (!usageParam) return;
+    if (usageParam === 'pack_success') {
+      void queryClient.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: BEE_USAGE_LEDGER_KEY });
+      toast.success('Extra Bee minutes purchased and added to your balance.');
+    } else if (usageParam === 'card_saved') {
+      void queryClient.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
+      toast.success('Payment method saved. You can now enable Pay-as-you-go.');
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('usage');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, queryClient]);
 
   const agentStatus = useAgentStatus('bee');
   const deactivateControl = useAgentDeactivateControl('bee');

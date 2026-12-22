@@ -45,6 +45,10 @@ const envSchema = z.object({
   STRIPE_SECRET_KEY: z.string().trim().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().trim().optional(),
   STRIPE_WEBHOOK_SECRET_CONNECT: z.string().trim().optional(),
+  STRIPE_BEE_PRICE_P250: z.string().trim().optional(),
+  STRIPE_BEE_PRICE_P500: z.string().trim().optional(),
+  STRIPE_BEE_PRICE_P1000: z.string().trim().optional(),
+  FRONTEND_APP_URL: z.string().trim().optional(),
   // Payments go-live slice 38 (D19) fallback: true hides Link on CARD checkout sessions only.
   // Off by default; flip it if the Klarna-inside-Link gate shows a pay-later option.
   // Set but empty (a hosting dashboard can save one) reads as off.

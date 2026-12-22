@@ -7,8 +7,6 @@ import {
   BEE_USAGE_CONFIG,
   BeeUsage,
   BeeUsageStatus,
-  PlanOption,
-  UsageHistoryCycle,
   computeBilledMinutes,
   computeGaugeMetrics,
   computeUsageCalculations,
@@ -35,18 +33,19 @@ vi.mock('@/lib/supabase', () => ({
 }));
 
 function makeTestUsage(overrides: Partial<BeeUsage> & { status: BeeUsageStatus }): BeeUsage {
-  const tier = overrides.plan?.tier ?? 3;
-  const includedMinutes = tier * BEE_USAGE_CONFIG.minutesPerTier;
+  const tier = overrides.plan?.tier ?? 4;
+  const includedMinutes = overrides.plan?.includedMinutes ?? BEE_USAGE_CONFIG.includedMonthlyMinutes;
   const base: BeeUsage = {
     cycle: { start: 'Nov 15', end: 'Dec 14', dayOfCycle: 16, daysInCycle: 30, resetsAt: 'Dec 15' },
-    plan: { name: 'Pro', tier, includedMinutes, usedMinutes: 297 },
+    plan: { name: 'Scale', tier, includedMinutes, usedMinutes: 140 },
     extra: { availableMinutes: 0, usedThisCycleMinutes: 0 },
     payg: { enabled: false, ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute, capAmount: 0, spentAmount: 0, minutesLeftUnderCap: 0 },
-    projection: { projectedMinutes: 557 },
+    projection: { projectedMinutes: 263 },
     queuedCalls: 0,
     avgCallMinutes: 0.9,
     canManage: true,
     currency: 'USD',
+    paymentMethod: { hasCard: true, brand: 'visa', last4: '4242' },
     ...overrides,
   };
   return {
@@ -61,12 +60,12 @@ function makeTestUsage(overrides: Partial<BeeUsage> & { status: BeeUsageStatus }
 
 const BEE_USAGE_FIXTURES: Record<BeeUsageStatus, BeeUsage> = {
   on_pace: makeTestUsage({ status: 'on_pace' }),
-  at_risk: makeTestUsage({ status: 'at_risk', plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 520 }, projection: { projectedMinutes: 690, runsOutOn: 'Dec 10' } }),
-  using_extra: makeTestUsage({ status: 'using_extra', plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 }, extra: { availableMinutes: 70, usedThisCycleMinutes: 80 }, projection: { projectedMinutes: 710 } }),
+  at_risk: makeTestUsage({ status: 'at_risk', plan: { name: 'Scale', tier: 4, includedMinutes: 300, usedMinutes: 260 }, projection: { projectedMinutes: 350, runsOutOn: 'Dec 10' } }),
+  using_extra: makeTestUsage({ status: 'using_extra', plan: { name: 'Scale', tier: 4, includedMinutes: 300, usedMinutes: 300 }, extra: { availableMinutes: 70, usedThisCycleMinutes: 80 }, projection: { projectedMinutes: 410 } }),
   billing_per_minute: makeTestUsage({
     status: 'billing_per_minute',
     statusSince: 'Dec 4',
-    plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 },
+    plan: { name: 'Scale', tier: 4, includedMinutes: 300, usedMinutes: 300 },
     extra: { availableMinutes: 0, usedThisCycleMinutes: 150 },
     payg: {
       enabled: true,
@@ -81,11 +80,11 @@ const BEE_USAGE_FIXTURES: Record<BeeUsageStatus, BeeUsage> = {
       spendByAgent: [{ agentName: 'Warranty Outbound', amount: 2.55, calls: 8, minutes: 17 }],
       callLog: [{ id: 'payg-1', calledAt: 'Dec 7, 2:14 PM', customerName: 'umer nasir1', agentName: 'Warranty Outbound', durationSeconds: 112, billedMinutes: 2, cost: 0.3, outcome: 'INTERESTED_WARRANTY' }],
     },
-    projection: { projectedMinutes: 820, capReachedOn: 'Dec 13' },
+    projection: { projectedMinutes: 520, capReachedOn: 'Dec 13' },
   }),
-  too_early: makeTestUsage({ status: 'too_early', cycle: { start: 'Dec 6', end: 'Jan 4', dayOfCycle: 2, daysInCycle: 30, resetsAt: 'Jan 5' }, plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 35 }, projection: { projectedMinutes: 525 } }),
-  paused_no_minutes: makeTestUsage({ status: 'paused_no_minutes', statusSince: 'Dec 6', plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 }, extra: { availableMinutes: 0, usedThisCycleMinutes: 150 }, queuedCalls: 38, projection: { projectedMinutes: 750 } }),
-  paused_cap_reached: makeTestUsage({ status: 'paused_cap_reached', statusSince: 'Dec 9', plan: { name: 'Pro', tier: 3, includedMinutes: 600, usedMinutes: 600 }, extra: { availableMinutes: 0, usedThisCycleMinutes: 150 }, payg: { enabled: true, ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute, capAmount: 50, spentAmount: 50, minutesLeftUnderCap: 0, billedMinutes: 334, callsCount: 162, startedOn: 'Dec 1' }, queuedCalls: 38, projection: { projectedMinutes: 1084, capReachedOn: 'Dec 9' } }),
+  too_early: makeTestUsage({ status: 'too_early', cycle: { start: 'Dec 6', end: 'Jan 4', dayOfCycle: 2, daysInCycle: 30, resetsAt: 'Jan 5' }, plan: { name: 'Scale', tier: 4, includedMinutes: 300, usedMinutes: 20 }, projection: { projectedMinutes: 300 } }),
+  paused_no_minutes: makeTestUsage({ status: 'paused_no_minutes', statusSince: 'Dec 6', plan: { name: 'Scale', tier: 4, includedMinutes: 300, usedMinutes: 300 }, extra: { availableMinutes: 0, usedThisCycleMinutes: 150 }, queuedCalls: 38, projection: { projectedMinutes: 450 } }),
+  paused_cap_reached: makeTestUsage({ status: 'paused_cap_reached', statusSince: 'Dec 9', plan: { name: 'Scale', tier: 4, includedMinutes: 300, usedMinutes: 300 }, extra: { availableMinutes: 0, usedThisCycleMinutes: 150 }, payg: { enabled: true, ratePerMinute: BEE_USAGE_CONFIG.paygRatePerMinute, capAmount: 50, spentAmount: 50, minutesLeftUnderCap: 0, billedMinutes: 334, callsCount: 162, startedOn: 'Dec 1' }, queuedCalls: 38, projection: { projectedMinutes: 784, capReachedOn: 'Dec 9' } }),
 };
 
 vi.mock('@/ui-kit/components/ui/sonner', () => ({
@@ -139,7 +138,7 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
 
       const m3 = computeGaugeMetrics(BEE_USAGE_FIXTURES.billing_per_minute);
       expect(m3.level).toBe(3);
-      expect(m3.prepaidTotal).toBe(750);
+      expect(m3.prepaidTotal).toBe(450);
       expect(m3.prepaidLeft).toBe(0);
       expect(m3.showProjectedTick).toBe(true);
     });
@@ -147,22 +146,22 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
     it('computes daily pace, projected use, and projected PAYG cost accurately', () => {
       const calc = computeUsageCalculations(BEE_USAGE_FIXTURES.on_pace);
       expect(calc.daysElapsed).toBe(16);
-      expect(calc.dailyPace).toBeCloseTo(297 / 16, 4);
-      expect(calc.projectedUse).toBe(557);
+      expect(calc.dailyPace).toBeCloseTo(140 / 16, 4);
+      expect(calc.projectedUse).toBe(263);
       expect(calc.projectedPaygCost).toBe(0);
     });
   });
 
   describe('Expected results 1–5', () => {
-    it('1. Plan only, 297 of 600 used, day 16 of 30 → green arc, 303 plan min left, projected use 557, On pace, one row', () => {
+    it('1. Plan only, 140 of 300 used, day 16 of 30 → green arc, 160 plan min left, projected use 263, On pace, one row', () => {
       renderWithProviders(
         <BeeUsageMeterCard usage={BEE_USAGE_FIXTURES.on_pace} onOpenModal={vi.fn()} />
       );
 
       expect(screen.getByText('On pace')).toBeTruthy();
-      expect(screen.getByTestId('gauge-center-big').textContent).toBe('303');
+      expect(screen.getByTestId('gauge-center-big').textContent).toBe('160');
       expect(screen.getByTestId('gauge-center-label').textContent).toBe('plan min left');
-      expect(screen.getByTestId('gauge-center-projected').textContent).toBe('projected use 557');
+      expect(screen.getByTestId('gauge-center-projected').textContent).toBe('projected use 263');
 
       expect(screen.getByTestId('gauge-segment-plan-used')).toBeTruthy();
       expect(screen.getByTestId('gauge-segment-plan-remaining')).toBeTruthy();
@@ -259,9 +258,9 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
     it('renders spend stats, extra-minutes suggestion, daily spend, agent spend, call log, and alert note when PAYG is on', () => {
       const highProjectedPayg: BeeUsage = {
         ...BEE_USAGE_FIXTURES.billing_per_minute,
-        plan: { ...BEE_USAGE_FIXTURES.billing_per_minute.plan, usedMinutes: 600 },
+        plan: { ...BEE_USAGE_FIXTURES.billing_per_minute.plan, usedMinutes: 300 },
         payg: { ...BEE_USAGE_FIXTURES.billing_per_minute.payg, capAmount: 250 },
-        projection: { ...BEE_USAGE_FIXTURES.billing_per_minute.projection, projectedMinutes: 1500 },
+        projection: { ...BEE_USAGE_FIXTURES.billing_per_minute.projection, projectedMinutes: 1200 },
         cycle: { ...BEE_USAGE_FIXTURES.billing_per_minute.cycle, dayOfCycle: 10, daysInCycle: 30 },
       };
 
@@ -317,7 +316,7 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
       fireEvent.click(paygTab);
       const customInput = screen.getByLabelText('Custom cap in dollars');
       fireEvent.change(customInput, { target: { value: '30' } });
-      expect(screen.getByTestId('custom-cap-minutes').textContent).toBe('≈ 200 min');
+      expect(screen.getByTestId('custom-cap-minutes').textContent).toBe('≈ 150 min');
 
       fireEvent.change(customInput, { target: { value: '3' } });
 
@@ -369,13 +368,12 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
       fireEvent.mouseDown(buyTab);
       fireEvent.click(buyTab);
       fireEvent.click(screen.getByRole('button', { name: /Buy 500 minutes/i }));
-      expect(screen.getByText(/Confirm purchase of 500 extra minutes \(\$55\)/i)).toBeTruthy();
+      expect(screen.getByText(/Confirm purchase of 500 extra minutes \(\$80\)/i)).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Confirm purchase' }));
 
       await waitFor(() => {
-        expect(api.post).toHaveBeenCalledWith('/api/ai-farm/bee/usage/request-pack', {
+        expect(api.post).toHaveBeenCalledWith('/api/ai-farm/bee/usage/checkout-pack', {
           packId: 'p500',
-          minutes: 500,
         });
       });
     });

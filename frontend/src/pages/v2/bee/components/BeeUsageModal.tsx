@@ -11,7 +11,9 @@ import {
   isBeeUsagePaused,
 } from '@/lib/bee/beeUsageConfig';
 import {
+  useBeeBillingPortalMutation,
   usePurchaseBeePackMutation,
+  useSetupBeeCardMutation,
   useUpdateBeePaygMutation,
 } from '@/lib/api/beeUsage';
 import {
@@ -60,7 +62,16 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   packs,
 }) => {
   const purchaseMutation = usePurchaseBeePackMutation();
+  const setupCardMutation = useSetupBeeCardMutation();
+  const portalMutation = useBeeBillingPortalMutation();
   const updatePaygMutation = useUpdateBeePaygMutation();
+  const hasCard = Boolean(usage.paymentMethod?.hasCard);
+  const cardLabel =
+    hasCard && usage.paymentMethod?.last4
+      ? `${(usage.paymentMethod.brand || 'Card').replace(/^./, (c) => c.toUpperCase())} •••• ${usage.paymentMethod.last4}`
+      : hasCard
+      ? 'Card on file'
+      : null;
 
   const paused = isBeeUsagePaused(usage.status);
   const canManage = usage.canManage;
@@ -131,13 +142,34 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
     setActionError(null);
     try {
       const res = await purchaseMutation.mutateAsync(confirmingPack.id);
+      if (res.checkoutUrl) {
+        window.location.assign(res.checkoutUrl);
+        return;
+      }
       setConfirmingPack(null);
-      toast.success(
-        res.message ||
-          `Requested ${formatMinutes(confirmingPack.minutes)} extra minutes. An admin will add them via CLI.`
-      );
+      toast.success(res.message || 'Redirecting to checkout...');
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Failed to submit minute request.');
+      setActionError(err instanceof Error ? err.message : 'Failed to start Stripe Checkout.');
+    }
+  };
+
+  const handleSetupCard = async () => {
+    setActionError(null);
+    try {
+      const url = await setupCardMutation.mutateAsync();
+      if (url) window.location.assign(url);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to open card setup.');
+    }
+  };
+
+  const handleOpenPortal = async () => {
+    setActionError(null);
+    try {
+      const url = await portalMutation.mutateAsync();
+      if (url) window.location.assign(url);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to open billing portal.');
     }
   };
 
@@ -377,6 +409,62 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                 </span>
               </div>
 
+              {usage.paygPaymentFailed && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-[#FEE2E2] border border-[#FECACA] text-[#7F1D1D] text-xs font-medium flex items-center justify-between gap-2"
+                >
+                  <span>Your last PAYG payment failed. Update your card to resume Bee.</span>
+                  {canManage && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleOpenPortal}
+                      disabled={portalMutation.isPending}
+                      className="h-7 px-2.5 text-xs bg-white border-[#FCA5A5] text-[#7F1D1D]"
+                    >
+                      Update card
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {/* Saved Payment Method */}
+              <div className="border border-border rounded-xl p-3.5 flex items-center justify-between gap-3 bg-[#F8FAFA]">
+                <div>
+                  <strong className="text-xs font-semibold text-text-primary block">
+                    Payment method
+                  </strong>
+                  <small className="text-xs text-text-secondary">
+                    {cardLabel || 'No card on file — required to enable Pay-as-you-go'}
+                  </small>
+                </div>
+                {canManage &&
+                  (hasCard ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleOpenPortal}
+                      disabled={portalMutation.isPending}
+                      className="h-8 text-xs"
+                    >
+                      {portalMutation.isPending ? 'Opening...' : 'Manage card'}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleSetupCard}
+                      disabled={setupCardMutation.isPending}
+                      className="h-8 text-xs bg-[#0F3D3E] hover:bg-[#0F766E] text-white"
+                    >
+                      {setupCardMutation.isPending ? 'Loading...' : 'Add card'}
+                    </Button>
+                  ))}
+              </div>
+
               <div className="border border-border rounded-xl p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -384,13 +472,12 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                       {BEE_USAGE_COPY.paygSwitchLabel}
                     </strong>
                     <small className="text-xs text-text-secondary">
-                      {formatCurrency(rate, usage.currency)} per minute · billed at the end of the
-                      cycle
+                      {formatCurrency(rate, usage.currency)} per minute · settled at $25 or cycle end
                     </small>
                   </div>
                   <Switch
                     checked={paygOn}
-                    disabled={!canManage}
+                    disabled={!canManage || (!hasCard && !paygOn)}
                     aria-label={BEE_USAGE_COPY.paygSwitchLabel}
                     onCheckedChange={(checked) => {
                       setPaygOn(checked);

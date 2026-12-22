@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { logger } from '../../lib/logger';
+import { BeeStripeService, PAYG_MIN_SETTLEMENT_CENTS } from './beeStripeService';
 
 /**
  * Single source of truth for call-minute rounding:
@@ -8,9 +9,9 @@ import { logger } from '../../lib/logger';
  * Calls with duration_seconds <= 0 (e.g. failed / no-answer 0s) are billed 0 minutes.
  */
 export const MIN_BILLABLE_SECONDS = 1;
-export const DEFAULT_PLAN_ID = 'pro';
-export const DEFAULT_PLAN_MINUTES = 600;
-export const DEFAULT_PAYG_RATE_CENTS = 15;
+export const DEFAULT_PLAN_ID = 'scale';
+export const DEFAULT_PLAN_MINUTES = 300;
+export const DEFAULT_PAYG_RATE_CENTS = 20;
 
 export function computeBillableMinutes(durationSeconds: number | null | undefined): number {
   if (durationSeconds === null || durationSeconds === undefined || !Number.isFinite(durationSeconds)) {
@@ -198,10 +199,10 @@ export class BeeMinutesService {
           update: {},
           create: {
             id: DEFAULT_PLAN_ID,
-            name: 'Pro',
-            tier: 3,
+            name: 'Scale',
+            tier: 4,
             monthly_minutes: DEFAULT_PLAN_MINUTES,
-            price_label: '$149 / mo',
+            price_label: '$249 / mo',
             active: true,
           },
         }));
@@ -254,6 +255,13 @@ export class BeeMinutesService {
     reason: string = 'Billing period reset',
     now: Date = new Date()
   ) {
+    // Settle any remaining unbilled PAYG balance (>= $0.50 Stripe minimum) before resetting counters
+    await BeeStripeService.settleUnbilledPayg(orgId, {
+      minChargeCents: PAYG_MIN_SETTLEMENT_CENTS,
+    }).catch((err) => {
+      logger.warn(`[BeeMinutesService] End-of-cycle PAYG settlement warning for org ${orgId}:`, err);
+    });
+
     const { start, end } = getMonthPeriodBounds(now);
     return prisma.$transaction(async (tx) => {
       const acct = await tx.beeMinuteAccount.findUnique({
@@ -285,6 +293,7 @@ export class BeeMinutesService {
           plan_minutes_total: monthlyMinutes,
           plan_minutes_used: new Prisma.Decimal(0),
           payg_used_cents_this_period: 0,
+          payg_billed_cents_this_period: 0,
         },
         include: { plan: true },
       });
@@ -314,7 +323,7 @@ export class BeeMinutesService {
       >`SELECT * FROM "bee_debit_call"(${orgId}::uuid, ${callId}::uuid, ${safeDuration}::integer)`;
 
       if (rows[0]) {
-        return {
+        const result: DebitBucketResult = {
           planUsed: Number(rows[0].plan_used || 0),
           bulkUsed: Number(rows[0].bulk_used || 0),
           paygMinutes: Number(rows[0].payg_minutes || 0),
@@ -322,6 +331,10 @@ export class BeeMinutesService {
           remainingTotal: Number(rows[0].remaining_total || 0),
           exhausted: Boolean(rows[0].exhausted),
         };
+        if (result.paygCents > 0) {
+          void BeeStripeService.settleUnbilledPayg(orgId).catch(() => {});
+        }
+        return result;
       }
     } catch (rpcErr: any) {
       logger.warn(
@@ -333,7 +346,7 @@ export class BeeMinutesService {
     const billableMinutes = computeBillableMinutes(safeDuration);
     await this.ensureAccount(orgId);
 
-    return prisma.$transaction(async (tx) => {
+    const res = await prisma.$transaction(async (tx) => {
       const existingLedger = await tx.beeMinuteLedger.findMany({
         where: { call_id: callId },
       });
@@ -429,6 +442,11 @@ export class BeeMinutesService {
 
       return debit;
     });
+    // Trigger mid-cycle PAYG settlement if unbilled balance crossed threshold
+    if (res.paygCents > 0) {
+      void BeeStripeService.settleUnbilledPayg(orgId).catch(() => {});
+    }
+    return res;
   }
 
   static async canDial(orgId: string): Promise<CanDialResult> {
@@ -457,6 +475,15 @@ export class BeeMinutesService {
     }
 
     const acct = await this.ensureAccount(orgId);
+    if (acct.payg_payment_failed && acct.plan_minutes_total - Number(acct.plan_minutes_used) <= 0 && Number(acct.bulk_minutes_balance) <= 0) {
+      return {
+        canDial: false,
+        reason: 'PAYG payment failed — update card',
+        planLeft: 0,
+        bulkBalance: 0,
+        paygHeadroomCents: 0,
+      };
+    }
     return evaluateCanDial({
       planTotal: acct.plan_minutes_total,
       planUsed: Number(acct.plan_minutes_used),
@@ -472,7 +499,7 @@ export class BeeMinutesService {
     const now = new Date();
     const acct = await this.ensureAccount(orgId, now);
 
-    const [queuedCalls, periodCalls, paygLedger, plans] = await Promise.all([
+    const [queuedCalls, periodCalls, paygLedger, plans, orgBilling] = await Promise.all([
       prisma.beeQueueItem.count({
         where: { organization_id: orgId, status: 'scheduled' },
       }),
@@ -507,6 +534,14 @@ export class BeeMinutesService {
       prisma.beePlan.findMany({
         where: { active: true },
         orderBy: { tier: 'asc' },
+      }),
+      prisma.organization.findUnique({
+        where: { id: orgId },
+        select: {
+          stripe_default_payment_method_id: true,
+          bee_card_brand: true,
+          bee_card_last4: true,
+        },
       }),
     ]);
 
@@ -624,6 +659,12 @@ export class BeeMinutesService {
       avgCallMinutes,
       canManage,
       currency: 'USD',
+      paymentMethod: {
+        hasCard: Boolean(orgBilling?.stripe_default_payment_method_id),
+        brand: orgBilling?.bee_card_brand ?? null,
+        last4: orgBilling?.bee_card_last4 ?? null,
+      },
+      paygPaymentFailed: Boolean(acct.payg_payment_failed),
       plans: plans.map((p) => ({
         id: p.id,
         name: p.name,

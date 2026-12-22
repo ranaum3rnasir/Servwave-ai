@@ -62,13 +62,32 @@ export const beeUsageService = {
     return [{ cycleStart: 'Current cycle', usedMinutes: totalUsed, boughtExtraMinutes: boughtExtra }].slice(-cycles);
   },
 
-  async requestPack(packId: string): Promise<{ requested: boolean; message: string }> {
-    const pack = BEE_USAGE_CONFIG.packs.find((p) => p.id === packId);
-    const resp = await api.post<{ ok: boolean; requested: boolean; message: string }>(
-      '/api/ai-farm/bee/usage/request-pack',
-      { packId, minutes: pack?.minutes }
+  async requestPack(packId: string): Promise<{ checkoutUrl?: string; requested?: boolean; message?: string }> {
+    const resp = await api.post<{
+      ok: boolean;
+      checkoutUrl?: string;
+      requested?: boolean;
+      message?: string;
+    }>('/api/ai-farm/bee/usage/checkout-pack', { packId });
+    return {
+      checkoutUrl: resp.data.checkoutUrl,
+      requested: resp.data.requested,
+      message: resp.data.message,
+    };
+  },
+
+  async setupCard(): Promise<string> {
+    const resp = await api.post<{ ok: boolean; checkoutUrl: string }>(
+      '/api/ai-farm/bee/usage/setup-card'
     );
-    return { requested: resp.data.requested, message: resp.data.message };
+    return resp.data.checkoutUrl;
+  },
+
+  async openBillingPortal(): Promise<string> {
+    const resp = await api.post<{ ok: boolean; portalUrl: string }>(
+      '/api/ai-farm/bee/usage/portal'
+    );
+    return resp.data.portalUrl;
   },
 
   async updatePaygSettings(input: { enabled: boolean; capAmount: number }): Promise<LiveBeeUsageResponse> {
@@ -156,6 +175,18 @@ export function usePurchaseBeePackMutation() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: BEE_USAGE_QUERY_KEY });
     },
+  });
+}
+
+export function useSetupBeeCardMutation() {
+  return useMutation({
+    mutationFn: () => beeUsageService.setupCard(),
+  });
+}
+
+export function useBeeBillingPortalMutation() {
+  return useMutation({
+    mutationFn: () => beeUsageService.openBillingPortal(),
   });
 }
 

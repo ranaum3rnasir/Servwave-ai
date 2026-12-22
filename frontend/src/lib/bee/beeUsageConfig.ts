@@ -68,6 +68,12 @@ export interface BeeUsage {
   canManage: boolean;
   currency: string;
   paymentMethodLabel?: string;
+  paymentMethod?: {
+    hasCard: boolean;
+    brand?: string | null;
+    last4?: string | null;
+  } | null;
+  paygPaymentFailed?: boolean;
 }
 
 export interface MinutePack {
@@ -106,22 +112,17 @@ export interface BeeUsageLedgerEntry {
 }
 
 export const BEE_USAGE_CONFIG = {
-  minutesPerTier: 200,
-  paygRatePerMinute: 0.15,
+  includedMonthlyMinutes: 300,
+  defaultPlanName: 'Scale',
+  paygRatePerMinute: 0.2,
   capOptions: [25, 50, 100, 250] as const,
   minCustomCap: 5,
   paygAlertThresholds: [50, 80, 100] as const,
   packs: [
-    { id: 'p250', minutes: 250, price: 30 },
-    { id: 'p500', minutes: 500, price: 55, label: 'Most popular' },
-    { id: 'p1000', minutes: 1000, price: 100, label: 'Best value' },
+    { id: 'p250', minutes: 250, price: 45 },
+    { id: 'p500', minutes: 500, price: 80, label: 'Most popular' },
+    { id: 'p1000', minutes: 1000, price: 140, label: 'Best value' },
   ] as MinutePack[],
-  planDefinitions: [
-    { name: 'Starter', tier: 1, priceLabel: '$49 / mo' },
-    { name: 'Growth', tier: 2, priceLabel: '$99 / mo' },
-    { name: 'Pro', tier: 3, priceLabel: '$149 / mo' },
-    { name: 'Scale', tier: 4, priceLabel: '$249 / mo' },
-  ] as const,
 } as const;
 
 /**

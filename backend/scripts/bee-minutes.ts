@@ -136,16 +136,19 @@ export async function executeBeeMinutesCommand(args: ParsedCliArgs): Promise<unk
     }
 
     case 'set-plan': {
-      if (!args.plan) throw new Error('--plan <starter|growth|pro|scale> is required');
+      const targetPlan = (args.plan || 'scale').toLowerCase();
+      if (targetPlan !== 'scale') {
+        throw new Error('Only the "scale" plan (300 min/cycle) is supported for Bee');
+      }
       const planRow = await prisma.beePlan.findFirst({
         where: {
           OR: [
-            { id: args.plan.toLowerCase() },
-            { name: { equals: args.plan, mode: 'insensitive' } },
+            { id: targetPlan },
+            { name: { equals: targetPlan, mode: 'insensitive' } },
           ],
         },
       });
-      if (!planRow) throw new Error(`Unknown plan: ${args.plan}`);
+      if (!planRow) throw new Error(`Unknown plan: ${targetPlan}`);
       const nextMinutes =
         args.minutes !== undefined && Number.isFinite(args.minutes) && args.minutes > 0
           ? Math.round(args.minutes)

@@ -56,6 +56,12 @@ describe('orgFeatures — plan tiers', () => {
     expect(orgFeatures(base('PRO'))).not.toContain('spider');
   });
 
+  it('bee is a Scale feature: SCALE has it, PRO and STARTER do not', () => {
+    expect(orgFeatures(base('SCALE'))).toContain('bee');
+    expect(orgFeatures(base('PRO'))).not.toContain('bee');
+    expect(orgFeatures(base('STARTER'))).not.toContain('bee');
+  });
+
   it('ENTERPRISE includes every built feature and no unbuilt one', () => {
     const f = orgFeatures(base('ENTERPRISE'));
     expect(f).toContain('multi_location');

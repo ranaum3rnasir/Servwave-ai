@@ -7,6 +7,7 @@ import { formatPhoneDisplay } from '../lib/phone-format';
 import { getRequestOrgTimezone } from '../lib/timezone';
 import { BeeService } from '../services/bee/beeService';
 import { BeeMinutesService } from '../services/bee/beeMinutesService';
+import { BeeStripeService, type BeePackId } from '../services/bee/beeStripeService';
 import { BeeVoiceAdapter, BEE_MASTER_PROMPT_TEMPLATE } from '../services/bee/beeVoiceAdapter';
 import { synthesizeElevenLabsPreview } from '../services/bee/toneVoiceConfig';
 
@@ -2566,6 +2567,19 @@ export async function updateBeePayg(req: Request, res: Response) {
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: 'Invalid PAYG settings' });
     }
+    if (parsed.data.enabled) {
+      const org = await prisma.organization.findUnique({
+        where: { id: user.organization_id },
+        select: { stripe_default_payment_method_id: true },
+      });
+      if (!org?.stripe_default_payment_method_id) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Add a payment method before enabling Pay-as-you-go.',
+        });
+      }
+    }
+
     const capCents =
       parsed.data.enabled && parsed.data.capAmount !== null && parsed.data.capAmount !== undefined
         ? Math.round(parsed.data.capAmount * 100)
@@ -2609,6 +2623,50 @@ export async function requestBeeMinutePack(req: Request, res: Response) {
   } catch (err: any) {
     logger.error('Failed to request Bee minute pack:', err);
     res.status(500).json({ ok: false, error: 'Failed to submit minute pack request' });
+  }
+}
+
+const checkoutPackSchema = z.object({
+  packId: z.enum(['p250', 'p500', 'p1000']),
+});
+
+export async function checkoutBeeMinutePack(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const parsed = checkoutPackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Invalid packId (expected p250, p500, or p1000)' });
+    }
+    const checkoutUrl = await BeeStripeService.createBulkPackCheckoutSession(
+      user.organization_id,
+      parsed.data.packId as BeePackId
+    );
+    res.json({ ok: true, checkoutUrl });
+  } catch (err: any) {
+    logger.error('Failed to create Bee minute pack checkout session:', err);
+    res.status(500).json({ ok: false, error: err?.message || 'Failed to start Stripe Checkout' });
+  }
+}
+
+export async function setupBeeCard(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const checkoutUrl = await BeeStripeService.createCardSetupCheckoutSession(user.organization_id);
+    res.json({ ok: true, checkoutUrl });
+  } catch (err: any) {
+    logger.error('Failed to create Bee card setup session:', err);
+    res.status(500).json({ ok: false, error: err?.message || 'Failed to start card setup' });
+  }
+}
+
+export async function openBeeBillingPortal(req: Request, res: Response) {
+  const user = req.user!;
+  try {
+    const portalUrl = await BeeStripeService.createBillingPortalSession(user.organization_id);
+    res.json({ ok: true, portalUrl });
+  } catch (err: any) {
+    logger.error('Failed to create Bee billing portal session:', err);
+    res.status(500).json({ ok: false, error: err?.message || 'Failed to open billing portal' });
   }
 }
 

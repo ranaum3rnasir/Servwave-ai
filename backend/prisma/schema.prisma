@@ -2867,6 +2867,10 @@ model Organization {
   invoice_notes            String    @default("") @db.Text
   invoice_payment_terms    String    @default("") @db.Text
   stripe_account_id        String? // null = no Stripe capability; set after Connect onboarding (9C2). Doubles as the gate: orgs without this cannot have CARD in accepted_payment_methods.
+  stripe_customer_id               String?   @unique // Platform Stripe Customer ID for Bee minutes & PAYG billing
+  stripe_default_payment_method_id String? // Saved default card PaymentMethod ID for off-session PAYG
+  bee_card_brand                   String?   @db.VarChar(32)
+  bee_card_last4                   String?   @db.VarChar(4)
   stripe_charges_enabled   Boolean   @default(false) // real CARD gate (replaces "is stripe_account_id set")
   stripe_payouts_enabled   Boolean   @default(false) // drives the connect-your-bank nudge
   // Payments go-live P2: { interval, weekly_anchor, delay_days, bank_label }, written by the account sync.
@@ -7147,16 +7151,18 @@ model BeePlan {
 
 model BeeMinuteAccount {
   organization_id             String       @id @db.Uuid
-  plan_id                     String       @default("pro") @db.VarChar(64)
+  plan_id                     String       @default("scale") @db.VarChar(64)
   period_start                DateTime
   period_end                  DateTime
-  plan_minutes_total          Int          @default(600)
+  plan_minutes_total          Int          @default(300)
   plan_minutes_used           Decimal      @default(0) @db.Decimal(12, 2)
   bulk_minutes_balance        Decimal      @default(0) @db.Decimal(12, 2)
   payg_enabled                Boolean      @default(false)
-  payg_rate_cents_per_min     Int          @default(15)
+  payg_rate_cents_per_min     Int          @default(20)
   payg_cap_cents              Int?
   payg_used_cents_this_period Int          @default(0)
+  payg_billed_cents_this_period Int        @default(0)
+  payg_payment_failed         Boolean      @default(false)
   updated_at                  DateTime     @updatedAt
 
   organization                Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
@@ -7177,6 +7183,8 @@ model BeeMinuteLedger {
   call_id         String?      @db.Uuid
   actor           String       @default("system") @db.VarChar(120)
   reason          String       @default("") @db.Text
+  stripe_checkout_session_id String? @unique
+  stripe_payment_intent_id   String? @db.VarChar(128)
 
   organization    Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   call_log        BeeCallLog?  @relation(fields: [call_id], references: [id], onDelete: SetNull)

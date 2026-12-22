@@ -22,6 +22,10 @@ function _platformStripe(): Stripe {
   return _stripe;
 }
 
+export function getPlatformStripe(): Stripe {
+  return _platformStripe();
+}
+
 export function getStripeForOrg(org: { stripe_account_id: string | null }): {
   stripe: Stripe;
   stripeAccount?: string;

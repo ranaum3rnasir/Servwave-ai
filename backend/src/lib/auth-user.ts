@@ -2,7 +2,7 @@ import { Role } from '@prisma/client';
 import { prisma } from './prisma';
 import { orgFeatures, effectivePlan } from './entitlements/resolve';
 import { isSpiderPilotOrg } from '../services/spider/gate';
-import { isBeeAllowedOrg } from '../services/bee/gate';
+import { beeAvailable } from '../services/bee/gate';
 
 export interface AppUser {
   id: string;
@@ -84,13 +84,20 @@ function toAppUser(row: UserRow): AppUser {
     trial_ends_at: organization?.trial_ends_at ?? null,
     feature_overrides: (organization?.feature_overrides ?? {}) as Record<string, unknown> | null,
   };
+  const features = orgFeatures(source);
   return {
     ...rest,
     org_is_demo: organization?.is_demo ?? false,
     org_is_spider_pilot: organization ? isSpiderPilotOrg(rest.organization_id) : false,
-    org_is_bee_allowed: organization ? isBeeAllowedOrg(rest.organization_id) : false,
+    org_is_bee_allowed: organization
+      ? beeAvailable({
+          features,
+          isDemo: organization.is_demo,
+          orgId: rest.organization_id,
+        })
+      : false,
     org_plan: effectivePlan(source),
-    org_features: orgFeatures(source),
+    org_features: features,
     org_owner_user_id: organization?.owner_user_id ?? null,
   };
 }

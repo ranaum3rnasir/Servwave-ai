@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma';
 import { constructWebhookEvent } from '../lib/stripe';
 import { logger } from '../lib/logger';
 import { acknowledge, reconcile, type ProcessorEvent } from '../services/payment-reconciler';
+import { BeeStripeService } from '../services/bee/beeStripeService';
 
 
 /**
@@ -126,6 +127,13 @@ export async function processStripeEvent(event: ProcessorEvent, res: Response) {
   }
 
   try {
+    // Handle platform-level Bee billing events (bulk minute packs, card setup, PAYG settlement)
+    const beeHandled = await BeeStripeService.handleBeeWebhookEvent(event as any);
+    if (beeHandled.handled) {
+      res.json(beeHandled.duplicate ? { received: true, duplicate: true } : { received: true });
+      return;
+    }
+
     // An event whose owning org cannot be resolved (an account ServWave does not know) is recorded
     // so the processor stops retrying, and touches nothing. A real DB failure surfaces as 500.
     const owningOrg = await resolveOrgFromEvent(event);
