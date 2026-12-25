@@ -66,3 +66,52 @@ export const warrantyFlow: AgentFlow = {
   guardrails: { short_replies: true, only_linked_prices: true, honor_stop: true, disclose_ai: true, handoff_upset: true, hide_internal: true },
   customRules: ["Never call before 9am or after 7pm customer time."],
 };
+
+/**
+ * Initial Call flow for a brand-new agent created via "Deploy new agent".
+ * Four steps with empty goals/scripts and one blank answer row each.
+ */
+export function createNewAgentFlow(): AgentFlow {
+  return {
+    version: 1,
+    persona: { ...warrantyFlow.persona },
+    steps: [
+      {
+        id: "opening",
+        title: "Opening",
+        mode: "exact",
+        goal: "",
+        line: "",
+        branches: [{ id: "b1", when: "", outcome: { type: "next" } }],
+      },
+      {
+        id: "reason",
+        title: "Reason for the call",
+        mode: "guide",
+        goal: "",
+        line: "",
+        branches: [{ id: "b2", when: "", outcome: { type: "next" } }],
+      },
+      {
+        id: "offer",
+        title: "Offer",
+        mode: "guide",
+        attachPlans: true,
+        goal: "",
+        line: "",
+        branches: [{ id: "b3", when: "", outcome: { type: "next" } }],
+      },
+      {
+        id: "wrap",
+        title: "Wrap-up",
+        mode: "exact",
+        goal: "",
+        line: "",
+        branches: [{ id: "b4", when: "", outcome: { type: "end_call" } }],
+      },
+    ],
+    objections: JSON.parse(JSON.stringify(warrantyFlow.objections)),
+    guardrails: { ...warrantyFlow.guardrails },
+    customRules: [...warrantyFlow.customRules],
+  };
+}

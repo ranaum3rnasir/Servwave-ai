@@ -16,6 +16,13 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
+const STEP_GOAL_PLACEHOLDERS: Record<string, string> = {
+  opening: 'Say who is calling and ask if it is a good time',
+  reason: 'Explain why Bee is calling this customer',
+  offer: 'Say what the customer can have, and ask a question',
+  wrap: 'Confirm what happens next and say goodbye',
+};
+
 export interface BeeFlowStepCardProps {
   step: Step;
   index: number;
@@ -94,9 +101,15 @@ export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
         </span>
 
         <span className="flex items-center gap-2.5 shrink-0">
-          <span className="text-[12px] font-semibold text-[#475569] bg-[#F1F5F9] rounded-full px-2.5 py-1">
-            {step.branches.length} {step.branches.length === 1 ? 'answer' : 'answers'}
-          </span>
+          {!step.line.trim() ? (
+            <span className="text-[12px] font-semibold text-[#92400E] bg-[#FEF3C7] rounded-full px-2.5 py-1">
+              Needs a script
+            </span>
+          ) : (
+            <span className="text-[12px] font-semibold text-[#475569] bg-[#F1F5F9] rounded-full px-2.5 py-1">
+              {step.branches.length} {step.branches.length === 1 ? 'answer' : 'answers'}
+            </span>
+          )}
           <svg
             width="18"
             height="18"
@@ -165,12 +178,15 @@ export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
       </div>
 
       {/* Goal of this step */}
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1.5" data-tour={index === 0 ? 'step-goal' : undefined}>
         <label className="text-[13px] font-bold text-[#0F172A] block">Goal of this step</label>
         <input
           value={step.goal}
           onChange={(e) => onUpdate({ ...step, goal: e.target.value })}
-          placeholder="One sentence. Bee uses it to stay on track if the customer goes off-script."
+          placeholder={
+            STEP_GOAL_PLACEHOLDERS[step.id] ||
+            'One sentence. Bee uses it to stay on track if the customer goes off-script.'
+          }
           className="h-11 px-3 border border-[#CBD5E1] rounded-[10px] text-[14px] text-[#0F172A] bg-white outline-none focus:border-[#0F172A] transition-colors"
         />
         <span className="text-[12px] text-[#475569]">
@@ -179,7 +195,7 @@ export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
       </div>
 
       {/* What Bee says */}
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2" data-tour={index === 0 ? 'step-script' : undefined}>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <span className="text-[13px] font-bold text-[#0F172A]">What Bee says</span>
           {/* Mode switch */}
@@ -223,7 +239,7 @@ export const BeeFlowStepCard: React.FC<BeeFlowStepCardProps> = ({
         <BeeScriptEditor
           value={step.line}
           onChange={(line) => onUpdate({ ...step, line })}
-          placeholder="Write what Bee should say..."
+          placeholder="Write what Bee says in this step. End with a question."
           rows={3}
         />
 

@@ -42,6 +42,7 @@ import {
   ArrowRight,
   Info,
   Loader2,
+  Pencil,
 } from 'lucide-react';
 import {
   JOB_DYNAMIC_VARIABLES,
@@ -63,10 +64,15 @@ import {
   VARIABLES,
   validateFlow,
 } from '@/lib/bee/agentFlow';
-import { warrantyFlow as DEFAULT_AGENT_FLOW } from '@/lib/bee/exampleFlow';
+import { warrantyFlow as DEFAULT_AGENT_FLOW, createNewAgentFlow } from '@/lib/bee/exampleFlow';
 import { BeeScriptEditor } from '../components/BeeScriptEditor';
 import { BeeFlowStepCard } from '../components/BeeFlowStepCard';
 import { BeeObjectionAfterSelect } from '../components/BeeObjectionAfterSelect';
+import {
+  BeeCallFlowOnboarding,
+  type OnboardingMode,
+  type GuideStop,
+} from '../components/BeeCallFlowOnboarding';
 import { BookingModal, type BookingTarget } from '@/components/ai-center/BookingModal';
 import { AI_AGENTS } from '@/lib/ai-center/agents';
 
@@ -431,6 +437,14 @@ export const BeeAgentsTab: React.FC = () => {
   const [agentFlow, setAgentFlow] = useState<AgentFlow>(DEFAULT_AGENT_FLOW);
   const [flowTab, setFlowTab] = useState<'steps' | 'objections'>('steps');
   const [expandedStepId, setExpandedStepId] = useState<string>(DEFAULT_AGENT_FLOW.steps[0]?.id ?? '');
+  const [isNewAgentSession, setIsNewAgentSession] = useState(false);
+  const [hasShownWelcomeForSession, setHasShownWelcomeForSession] = useState(false);
+  const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>('closed');
+  const [onboardingStop, setOnboardingStop] = useState<GuideStop>(1);
+  const editorDialogContentRef = useRef<HTMLDivElement>(null);
+  const guideMeButtonRef = useRef<HTMLButtonElement>(null);
+  const [isEditingAgentName, setIsEditingAgentName] = useState(false);
+  const agentNameInputRef = useRef<HTMLInputElement>(null);
   const [previewJobTypes, setPreviewJobTypes] = useState<PreviewJobTypeMeta[]>([]);
   const [defaultPreviewRealJobs, setDefaultPreviewRealJobs] = useState<PreviewJob[]>([]);
   const [selectedFlowPreviewJob, setSelectedFlowPreviewJob] = useState<PreviewJob | null>(() =>
@@ -544,6 +558,87 @@ export const BeeAgentsTab: React.FC = () => {
       segments.push({ text: line.slice(last), isVar: false });
     }
     return segments;
+  };
+
+  // Auto-open Call flow welcome once per newly created agent
+  useEffect(() => {
+    if (!isEditorOpen || activeWizardStep !== 'conversation_flow') {
+      if (onboardingMode !== 'closed') {
+        setOnboardingMode('closed');
+      }
+      return;
+    }
+    if (isNewAgentSession && !hasShownWelcomeForSession) {
+      setHasShownWelcomeForSession(true);
+      setOnboardingMode('welcome');
+    }
+  }, [isEditorOpen, activeWizardStep, isNewAgentSession, hasShownWelcomeForSession, onboardingMode]);
+
+  const startCallFlowGuide = () => {
+    setFlowTab('steps');
+    if (agentFlow.steps.length === 0) {
+      setExpandedStepId('');
+      setOnboardingStop(5);
+    } else {
+      setExpandedStepId(agentFlow.steps[0]!.id);
+      setOnboardingStop(1);
+    }
+    setOnboardingMode('guide');
+  };
+
+  const handleGuideStopChange = (nextStop: GuideStop) => {
+    if (nextStop === 5) {
+      setExpandedStepId('');
+    } else if (agentFlow.steps.length > 0) {
+      setExpandedStepId(agentFlow.steps[0]!.id);
+    }
+    setOnboardingStop(nextStop);
+  };
+
+  const handleFinishGuideToStep2 = () => {
+    setOnboardingMode('closed');
+    if (agentFlow.steps.length >= 2) {
+      setExpandedStepId(agentFlow.steps[1]!.id);
+    } else if (agentFlow.steps.length === 1) {
+      setExpandedStepId(agentFlow.steps[0]!.id);
+    }
+  };
+
+  const handleFillGoalExample = () => {
+    const firstStep = agentFlow.steps[0];
+    if (!firstStep || firstStep.goal.trim()) return;
+    updateStep(firstStep.id, {
+      ...firstStep,
+      goal: 'Say who is calling and ask if it is a good time.',
+    });
+  };
+
+  const handleFillScriptExample = () => {
+    const firstStep = agentFlow.steps[0];
+    if (!firstStep || firstStep.line.trim()) return;
+    updateStep(firstStep.id, {
+      ...firstStep,
+      line: "Hi {{customer.first_name}}, this is {{agent.name}} from {{company.name}}. I'm calling about your {{job.equipment}}. Do you have a quick minute?",
+    });
+  };
+
+  const handlePickAnswerOption = (answerText: string) => {
+    const firstStep = agentFlow.steps[0];
+    if (!firstStep) return;
+    if (firstStep.branches.length === 0) {
+      updateStep(firstStep.id, {
+        ...firstStep,
+        branches: [{ id: `b_${Date.now()}`, when: answerText, outcome: { type: 'next' } }],
+      });
+      return;
+    }
+    const nextBranches = firstStep.branches.map((b, idx) =>
+      idx === 0 ? { ...b, when: answerText } : b
+    );
+    updateStep(firstStep.id, {
+      ...firstStep,
+      branches: nextBranches,
+    });
   };
 
   // Flow check issues
@@ -791,9 +886,15 @@ export const BeeAgentsTab: React.FC = () => {
     setDiscountOffer('10% early renewal discount');
     setCrossSellOffer('Annual tune-up inspection ($89 special)');
     setActiveWizardStep('basics');
-    setAgentFlow(JSON.parse(JSON.stringify(DEFAULT_AGENT_FLOW)));
+    const newFlow = createNewAgentFlow();
+    setAgentFlow(newFlow);
     setFlowTab('steps');
-    setExpandedStepId(DEFAULT_AGENT_FLOW.steps[0]?.id ?? '');
+    setExpandedStepId(newFlow.steps[0]?.id ?? '');
+    setIsNewAgentSession(true);
+    setHasShownWelcomeForSession(false);
+    setOnboardingMode('closed');
+    setOnboardingStop(1);
+    setIsEditingAgentName(false);
     setIsEditorOpen(true);
   };
 
@@ -829,6 +930,11 @@ export const BeeAgentsTab: React.FC = () => {
     }
     setFlowTab('steps');
     setActiveWizardStep('basics');
+    setIsNewAgentSession(false);
+    setHasShownWelcomeForSession(true);
+    setOnboardingMode('closed');
+    setOnboardingStop(1);
+    setIsEditingAgentName(false);
     setIsEditorOpen(true);
   };
 
@@ -1437,18 +1543,68 @@ export const BeeAgentsTab: React.FC = () => {
 
       {/* Deploy new agent / Edit agent Modal */}
       <Dialog open={isEditorOpen} onOpenChange={setIsEditorOpen}>
-        <DialogContent className="max-w-[1360px] w-full max-h-[94vh] flex flex-col p-0 overflow-hidden bg-white sm:rounded-[20px] border border-[#E2E8F0] shadow-2xl">
+        <DialogContent
+          ref={editorDialogContentRef}
+          onEscapeKeyDown={(e) => {
+            if (onboardingMode !== 'closed') {
+              e.preventDefault();
+              return;
+            }
+            if (isEditingAgentName) {
+              e.preventDefault();
+              setIsEditingAgentName(false);
+            }
+          }}
+          onInteractOutside={(e) => {
+            if (onboardingMode !== 'closed') {
+              e.preventDefault();
+            }
+          }}
+          className={cn(
+            'max-w-[1360px] w-full max-h-[94vh] flex flex-col p-0 overflow-hidden bg-white sm:rounded-[20px] border shadow-2xl',
+            onboardingMode !== 'closed' ? 'border-transparent' : 'border-[#E2E8F0]'
+          )}
+        >
           {/* Modal Header */}
           <div className="shrink-0 px-6 pt-6 pb-0 bg-white flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3 pr-8">
-              <input
-                type="text"
-                aria-label="Agent Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="New agent"
-                className="text-[24px] font-extrabold text-[#0F172A] tracking-[-0.01em] bg-transparent border border-transparent hover:border-slate-200 focus:border-slate-300 focus:bg-slate-50/60 rounded-lg px-2 py-0.5 -ml-2 outline-none transition-colors w-full max-w-[480px]"
-              />
+              {isEditingAgentName ? (
+                <input
+                  ref={agentNameInputRef}
+                  type="text"
+                  aria-label="Agent Name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  onBlur={() => setIsEditingAgentName(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === 'Escape') {
+                      e.preventDefault();
+                      setIsEditingAgentName(false);
+                    }
+                  }}
+                  placeholder="New agent"
+                  autoFocus
+                  className="text-[24px] font-extrabold text-[#0F172A] tracking-[-0.01em] bg-slate-50/60 border border-slate-300 rounded-lg px-2 py-0.5 -ml-2 outline-none transition-colors w-full max-w-[480px]"
+                />
+              ) : (
+                <div className="flex items-center gap-2 min-w-0 max-w-[520px]">
+                  <h2 className="m-0 text-[24px] font-extrabold text-[#0F172A] tracking-[-0.01em] truncate">
+                    {name.trim() || 'New agent'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingAgentName(true);
+                      setTimeout(() => agentNameInputRef.current?.focus(), 0);
+                    }}
+                    aria-label="Edit agent name"
+                    title="Edit agent name"
+                    className="w-7 h-7 rounded-lg text-slate-400 hover:text-[#0F172A] hover:bg-slate-100 inline-flex items-center justify-center transition-colors shrink-0"
+                  >
+                    <Pencil className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
 
               <Badge
                 tone={isActive ? 'success' : 'neutral'}
@@ -1456,14 +1612,14 @@ export const BeeAgentsTab: React.FC = () => {
                 className={cn(
                   'rounded-full px-3 py-1 text-xs font-semibold shrink-0 select-none border inline-flex items-center gap-1.5',
                   isActive
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                    ? 'bg-success-surface text-success-text border-success-border'
+                    : 'bg-neutral-surface text-neutral-text border-neutral-border'
                 )}
               >
                 <span
                   className={cn(
                     'w-2 h-2 rounded-full',
-                    isActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    isActive ? 'bg-[#10B981] animate-pulse' : 'bg-[#94A3B8]'
                   )}
                 />
                 <span>{isActive ? 'Live' : 'Draft'}</span>
@@ -1635,38 +1791,50 @@ export const BeeAgentsTab: React.FC = () => {
             <div className="flex flex-col lg:flex-row gap-0 -mx-6 -my-5 min-h-[620px] bg-white">
               {/* Left Panel: Call Steps / Objections */}
               <div className="flex-[999_1_620px] min-w-0 p-6 lg:p-8 lg:pb-10 overflow-y-auto border-r border-[#E2E8F0] flex flex-col gap-5">
-                {/* Tab Bar: Call steps, Objections */}
-                <div role="tablist" aria-label="Flow sections" className="flex items-center gap-1.5 p-1 bg-[#F1F5F9] rounded-[12px] w-fit">
-                  {([
-                    { id: 'steps', label: 'Call steps', count: agentFlow.steps.length },
-                    { id: 'objections', label: 'Objections', count: agentFlow.objections.length },
-                  ] as const).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={flowTab === tab.id}
-                      onClick={() => setFlowTab(tab.id)}
-                      className={cn(
-                        'h-[38px] px-3.5 rounded-[9px] text-[14px] font-bold inline-flex items-center gap-2 transition-all border-none',
-                        flowTab === tab.id
-                          ? 'bg-white text-[#0F172A] shadow-xs'
-                          : 'bg-transparent text-[#475569] hover:text-[#0F172A]'
-                      )}
-                    >
-                      <span>{tab.label}</span>
-                      <span
+                {/* Tab Bar: Call steps, Objections + Guide me */}
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div role="tablist" aria-label="Flow sections" className="flex items-center gap-1.5 p-1 bg-[#F1F5F9] rounded-[12px] w-fit">
+                    {([
+                      { id: 'steps', label: 'Call steps', count: agentFlow.steps.length },
+                      { id: 'objections', label: 'Objections', count: agentFlow.objections.length },
+                    ] as const).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={flowTab === tab.id}
+                        onClick={() => setFlowTab(tab.id)}
                         className={cn(
-                          'text-[12px] rounded-full px-2 py-0.5 font-bold',
+                          'h-[38px] px-3.5 rounded-[9px] text-[14px] font-bold inline-flex items-center gap-2 transition-all border-none',
                           flowTab === tab.id
-                            ? 'bg-[#0F172A] text-white'
-                            : 'bg-[#E2E8F0] text-[#334155]'
+                            ? 'bg-white text-[#0F172A] shadow-xs'
+                            : 'bg-transparent text-[#475569] hover:text-[#0F172A]'
                         )}
                       >
-                        {tab.count}
-                      </span>
-                    </button>
-                  ))}
+                        <span>{tab.label}</span>
+                        <span
+                          className={cn(
+                            'text-[12px] rounded-full px-2 py-0.5 font-bold',
+                            flowTab === tab.id
+                              ? 'bg-[#0F172A] text-white'
+                              : 'bg-[#E2E8F0] text-[#334155]'
+                          )}
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    ref={guideMeButtonRef}
+                    type="button"
+                    onClick={startCallFlowGuide}
+                    className="h-[38px] px-3.5 rounded-[10px] border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] text-[13px] font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-[#475569]" aria-hidden="true" />
+                    <span>Guide me</span>
+                  </button>
                 </div>
 
                 {/* Call Steps Tab */}
@@ -1677,7 +1845,7 @@ export const BeeAgentsTab: React.FC = () => {
                     </p>
 
                     {/* Step list with vertical rail */}
-                    <div className="relative pl-1">
+                    <div className="relative pl-1" data-tour="step-list">
                       {/* Rail connector */}
                       <div className="absolute left-[15px] top-4 bottom-8 w-[2px] bg-[#E2E8F0] z-0" />
 
@@ -1724,7 +1892,7 @@ export const BeeAgentsTab: React.FC = () => {
                         ))}
 
                         {/* Add Step Action Row */}
-                        <div className="flex items-center gap-3.5 pt-1">
+                        <div className="flex items-center gap-3.5 pt-1" data-tour="add-step-row">
                           <div className="w-7 h-7 rounded-full border-2 border-dashed border-[#94A3B8] shrink-0" />
                           <div className="flex items-center gap-2.5 flex-wrap">
                             <button
@@ -1943,7 +2111,7 @@ export const BeeAgentsTab: React.FC = () => {
                     const isStepExpanded = expandedStepId === step.id;
                     const isSamplePreview = Boolean(selectedFlowPreviewJob?.isSample);
                     return (
-                      <div key={step.id} className="flex flex-col gap-1">
+                      <div key={step.id} className="flex flex-col gap-1" data-tour={idx === 0 ? 'preview-step-0' : undefined}>
                         <span className="text-[11px] font-bold text-[#475569] uppercase tracking-[0.06em]">
                           {idx + 1} · {step.title}
                         </span>
@@ -2207,6 +2375,25 @@ export const BeeAgentsTab: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Call Flow Onboarding (Welcome + 5-stop interactive guide) */}
+          <BeeCallFlowOnboarding
+            mode={onboardingMode}
+            stop={onboardingStop}
+            hasSteps={agentFlow.steps.length > 0}
+            openingGoalEmpty={!agentFlow.steps[0]?.goal.trim()}
+            openingScriptEmpty={!agentFlow.steps[0]?.line.trim()}
+            containerRef={editorDialogContentRef}
+            returnFocusRef={guideMeButtonRef}
+            onStartGuide={startCallFlowGuide}
+            onDismissWelcome={() => setOnboardingMode('closed')}
+            onStopChange={handleGuideStopChange}
+            onSkipGuide={() => setOnboardingMode('closed')}
+            onFinishToStep2={handleFinishGuideToStep2}
+            onFillGoalExample={handleFillGoalExample}
+            onFillScriptExample={handleFillScriptExample}
+            onPickAnswerOption={handlePickAnswerOption}
+          />
         </DialogContent>
       </Dialog>
 

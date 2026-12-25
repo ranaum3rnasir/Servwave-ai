@@ -92,6 +92,7 @@ export const BeeFlowBranchRow: React.FC<BeeFlowBranchRowProps> = ({
       <div className="flex-1 min-w-0">
         <input
           type="text"
+          data-tour="branch-when"
           value={branch.when}
           onChange={(e) => onChange({ ...branch, when: e.target.value })}
           placeholder="e.g. Says yes / sure"
@@ -119,6 +120,7 @@ export const BeeFlowBranchRow: React.FC<BeeFlowBranchRowProps> = ({
       <div className="flex-1 min-w-0 relative">
         <button
           type="button"
+          data-tour="branch-outcome"
           onClick={() => setMenuOpen((prev) => !prev)}
           className={cn(
             'w-full min-h-[42px] px-3 rounded-[10px] border text-[13px] font-bold flex items-center justify-between gap-2 transition-all text-left shadow-2xs',
