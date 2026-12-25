@@ -377,5 +377,65 @@ describe('Bee usage meter, PAYG tracker & spending window', () => {
         });
       });
     });
+
+    it('renders loading and error retry states when modal opens without usage', () => {
+      const onRetry = vi.fn();
+      const { rerender } = renderWithProviders(
+        <BeeUsageModal
+          open
+          onOpenChange={vi.fn()}
+          isLoading
+          packs={BEE_USAGE_CONFIG.packs}
+        />
+      );
+      expect(screen.getByText(/Loading current billing cycle/i)).toBeTruthy();
+
+      rerender(
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+            })
+          }
+        >
+          <MemoryRouter>
+            <BeeUsageModal
+              open
+              onOpenChange={vi.fn()}
+              isError
+              onRetry={onRetry}
+              packs={BEE_USAGE_CONFIG.packs}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const retryBtn = screen.getByRole('button', { name: 'Retry' });
+      fireEvent.click(retryBtn);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows "Changes apply when you save" and allows PAYG toggle without a card on file', () => {
+      const noCardUsage = makeTestUsage({
+        status: 'on_pace',
+        paymentMethod: { hasCard: false, brand: null, last4: null },
+      });
+
+      renderWithProviders(
+        <BeeUsageModal
+          open
+          onOpenChange={vi.fn()}
+          usage={noCardUsage}
+          packs={BEE_USAGE_CONFIG.packs}
+        />
+      );
+
+      const paygTab = screen.getByRole('tab', { name: /Pay-as-you-go/i });
+      fireEvent.mouseDown(paygTab);
+      fireEvent.click(paygTab);
+
+      expect(screen.getByText('Changes apply when you save')).toBeTruthy();
+      const paygSwitch = screen.getByRole('switch') as HTMLButtonElement;
+      expect(paygSwitch.disabled).toBe(false);
+    });
   });
 });

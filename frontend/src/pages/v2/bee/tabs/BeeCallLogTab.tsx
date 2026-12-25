@@ -574,6 +574,9 @@ export const BeeCallLogTab: React.FC = () => {
   const {
     calls,
     callsTotal,
+    isLoadingCalls,
+    hasLoadedCalls,
+    callsError,
     callsFilterOutcome,
     callsFilterAgent,
     callsSearch,
@@ -1296,14 +1299,24 @@ export const BeeCallLogTab: React.FC = () => {
             setCurrentPage(1);
           }}
           rowCount={effectiveRowCount}
+          isLoading={isLoadingCalls || (!hasLoadedCalls && !callsError)}
           enableColumnResizing
           columnVisibility={columnVisibility}
           onColumnVisibilityChange={handleColumnVisibilityChange}
           onRowClick={(c) => openCallDetail(c)}
           empty={
-            <div className="text-center py-10 text-text-secondary text-xs">
-              No call logs match your filter criteria.
-            </div>
+            callsError ? (
+              <div className="text-center py-10 space-y-2.5">
+                <p className="text-xs text-text-secondary m-0">{callsError}</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => void loadCalls()}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <div className="text-center py-10 text-text-secondary text-xs">
+                No call logs match your filter criteria.
+              </div>
+            )
           }
         >
           {(table) => (

@@ -499,16 +499,17 @@ export class BeeMinutesService {
     const now = new Date();
     const acct = await this.ensureAccount(orgId, now);
 
-    const [queuedCalls, periodCalls, paygLedger, plans, orgBilling] = await Promise.all([
+    const [queuedCalls, periodCallStats, paygLedger, plans, orgBilling] = await Promise.all([
       prisma.beeQueueItem.count({
         where: { organization_id: orgId, status: 'scheduled' },
       }),
-      prisma.beeCallLog.findMany({
+      prisma.beeCallLog.aggregate({
         where: {
           organization_id: orgId,
           called_at: { gte: acct.period_start, lte: acct.period_end },
         },
-        select: { id: true, duration_seconds: true, is_answered: true },
+        _avg: { duration_seconds: true },
+        _count: { id: true },
       }),
       prisma.beeMinuteLedger.findMany({
         where: {
@@ -595,9 +596,11 @@ export class BeeMinutesService {
       status = 'using_extra';
     }
 
-    const totalDurSec = periodCalls.reduce((s, c) => s + (c.duration_seconds || 0), 0);
+    const avgDurSec = periodCallStats._avg.duration_seconds;
     const avgCallMinutes =
-      periodCalls.length > 0 ? Number((totalDurSec / periodCalls.length / 60).toFixed(2)) : 0.9;
+      periodCallStats._count.id > 0 && avgDurSec !== null
+        ? Number((avgDurSec / 60).toFixed(2))
+        : 0.9;
 
     const paygCallLog = paygLedger
       .filter((l) => l.call_log)

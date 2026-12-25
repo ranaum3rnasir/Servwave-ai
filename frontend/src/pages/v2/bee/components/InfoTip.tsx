@@ -7,10 +7,11 @@ export interface InfoTipProps {
   title: string;
   text: string;
   ariaLabel?: string;
+  side?: 'top' | 'right' | 'bottom' | 'left';
   children?: React.ReactNode;
 }
 
-export const InfoTip: React.FC<InfoTipProps> = ({ title, text, ariaLabel, children }) => {
+export const InfoTip: React.FC<InfoTipProps> = ({ title, text, ariaLabel, side = 'top', children }) => {
   const [hoverOpen, setHoverOpen] = useState(false);
   const [tapOpen, setTapOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -64,7 +65,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({ title, text, ariaLabel, childr
           </button>
         </TooltipTrigger>
         <TooltipContent
-          side="top"
+          side={side}
           collisionPadding={8}
           className="max-w-[260px] rounded-md border border-border bg-surface-light px-3 py-2 text-xs leading-relaxed text-text-primary shadow-md"
         >

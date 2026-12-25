@@ -28,6 +28,11 @@ interface BeeState {
   isLoading: boolean;
   isLoadingAgents: boolean;
   hasLoadedAgents: boolean;
+  isLoadingCalls: boolean;
+  hasLoadedCalls: boolean;
+  callsError: string | null;
+  isLoadingSettings: boolean;
+  hasLoadedSettings: boolean;
   error: string | null;
 
   // Home
@@ -111,6 +116,7 @@ interface BeeState {
 }
 
 let latestMetricsSeq = 0;
+let metricsInFlight = false;
 
 export const useBeeStore = create<BeeState>()(
   persist(
@@ -121,6 +127,11 @@ export const useBeeStore = create<BeeState>()(
       isLoading: false,
       isLoadingAgents: false,
       hasLoadedAgents: false,
+      isLoadingCalls: false,
+      hasLoadedCalls: false,
+      callsError: null,
+      isLoadingSettings: false,
+      hasLoadedSettings: false,
       error: null,
       setupDone: [0, 0, 0, 0, 0, 0, 0],
       setSetupDone: (done) => set({ setupDone: done }),
@@ -136,6 +147,8 @@ export const useBeeStore = create<BeeState>()(
       setHomeAgentFilter: (agent: string) => set({ homeAgentFilter: agent }),
       loadMetrics: async (range?: string) => {
         const targetRange = range || get().homeDateRange;
+        if (!range && metricsInFlight) return;
+        metricsInFlight = true;
         const reqSeq = ++latestMetricsSeq;
         try {
           if (!get().metrics) set({ isLoading: true, error: null });
@@ -154,6 +167,8 @@ export const useBeeStore = create<BeeState>()(
           } else {
             set({ error: errMsg, isLoading: false });
           }
+        } finally {
+          metricsInFlight = false;
         }
       },
 
@@ -168,7 +183,11 @@ export const useBeeStore = create<BeeState>()(
       selectedCallDetail: null,
       loadCalls: async (page, limit, extra) => {
         try {
-          if (get().calls.length === 0) set({ isLoading: true, error: null });
+          set({
+            isLoadingCalls: true,
+            callsError: null,
+            ...(get().calls.length === 0 ? { isLoading: true, error: null } : {}),
+          });
           const { callsFilterOutcome, callsFilterAgent, callsSearch, callsPage, callsPageSize } = get();
           const targetPage = page ?? callsPage;
           const targetLimit = limit ?? callsPageSize;
@@ -187,9 +206,18 @@ export const useBeeStore = create<BeeState>()(
             callsPage: targetPage,
             callsPageSize: targetLimit,
             isLoading: false,
+            isLoadingCalls: false,
+            hasLoadedCalls: true,
+            callsError: null,
           });
         } catch (err: any) {
-          set({ error: err.message || 'Failed to load call logs', isLoading: false });
+          const msg = err.message || 'Failed to load call logs';
+          set({
+            error: msg,
+            callsError: msg,
+            isLoading: false,
+            isLoadingCalls: false,
+          });
         }
       },
   setCallsFilterOutcome: (outcome) => {
@@ -598,16 +626,21 @@ export const useBeeStore = create<BeeState>()(
   settings: null,
   loadSettings: async () => {
     try {
-      if (!get().settings) set({ isLoading: true, error: null });
+      set({
+        isLoadingSettings: true,
+        ...(!get().settings ? { isLoading: true, error: null } : {}),
+      });
       const res = await beeApi.getSettings();
       const cfgDone = res.settings?.setup_config?.setupDone;
       set({
         settings: res.settings,
         ...(Array.isArray(cfgDone) && cfgDone.length > 0 ? { setupDone: cfgDone } : {}),
         isLoading: false,
+        isLoadingSettings: false,
+        hasLoadedSettings: true,
       });
     } catch (err: any) {
-      set({ error: err.message || 'Failed to load settings', isLoading: false });
+      set({ error: err.message || 'Failed to load settings', isLoading: false, isLoadingSettings: false });
     }
   },
   updateSettings: async (data) => {

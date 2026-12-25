@@ -52,6 +52,8 @@ export const BeeAgentView: React.FC = () => {
     loadMetrics,
     settings,
     loadSettings,
+    isLoadingSettings,
+    hasLoadedSettings,
     setupDone,
     error,
   } = useBeeStore();
@@ -104,7 +106,12 @@ export const BeeAgentView: React.FC = () => {
   const [isDeactivateModalOpen, setIsDeactivateModalOpen] = useState(false);
   const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
 
-  const { data: rawBeeUsage, isError: isUsageError } = useBeeUsageQuery();
+  const {
+    data: rawBeeUsage,
+    isLoading: isUsageLoading,
+    isError: isUsageError,
+    refetch: refetchUsage,
+  } = useBeeUsageQuery();
   const beeUsage =
     rawBeeUsage &&
     rawBeeUsage.plan &&
@@ -127,8 +134,10 @@ export const BeeAgentView: React.FC = () => {
     loadSettings();
 
     const intervalId = setInterval(() => {
-      loadMetrics();
-    }, 10000);
+      if (document.visibilityState === 'visible') {
+        loadMetrics();
+      }
+    }, 30000);
 
     const handleSync = () => {
       if (document.visibilityState === 'visible') {
@@ -262,6 +271,31 @@ export const BeeAgentView: React.FC = () => {
           {/* Compact Bee minutes meter */}
           {(() => {
             if (!beeUsage) {
+              if (isUsageError) {
+                return (
+                  <div className="w-full sm:w-[300px] rounded-[12px] border border-[#EAECF0] bg-white p-3 text-left flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsUsageModalOpen(true)}
+                      className="text-left flex-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F3D3E]/40 rounded"
+                    >
+                      <span className="text-[13px] font-medium text-[#475467] block">Bee minutes</span>
+                      <span className="text-[12px] text-[#B91C1C]">Failed to load</span>
+                    </button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        void refetchUsage();
+                      }}
+                      className="h-7 px-2.5 text-xs shrink-0"
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                );
+              }
               return (
                 <button
                   type="button"
@@ -271,11 +305,7 @@ export const BeeAgentView: React.FC = () => {
                 >
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <span className="text-[13px] font-medium text-[#475467]">Bee minutes</span>
-                    {isUsageError ? (
-                      <span className="text-[12px] text-[#667085]">Unavailable</span>
-                    ) : (
-                      <Skeleton className="h-4 w-24" />
-                    )}
+                    <Skeleton className="h-4 w-24" />
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-[#EEF0F2] overflow-hidden" />
                 </button>
@@ -370,18 +400,21 @@ export const BeeAgentView: React.FC = () => {
                   )}
                 />
                 <span>{tab.label}</span>
-                {tab.value === 'setup' && (
-                  <span
-                    className={cn(
-                      'ml-1 px-1.5 py-0.5 rounded-full text-[11px] font-bold transition-colors select-none',
-                      isAllDone
-                        ? 'bg-primary/10 text-primary border border-primary/20 dark:bg-primary/20'
-                        : 'bg-[#fef3c7] text-[#b45309] border border-[#fde68a] dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-900'
-                    )}
-                  >
-                    {doneCount}/{totalSteps}
-                  </span>
-                )}
+                {tab.value === 'setup' &&
+                  (!settings && (isLoadingSettings || !hasLoadedSettings) ? (
+                    <Skeleton className="ml-1 h-4 w-7 rounded-full" />
+                  ) : (
+                    <span
+                      className={cn(
+                        'ml-1 px-1.5 py-0.5 rounded-full text-[11px] font-bold transition-colors select-none',
+                        isAllDone
+                          ? 'bg-primary/10 text-primary border border-primary/20 dark:bg-primary/20'
+                          : 'bg-[#fef3c7] text-[#b45309] border border-[#fde68a] dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-900'
+                      )}
+                    >
+                      {doneCount}/{totalSteps}
+                    </span>
+                  ))}
               </button>
             );
           })}
@@ -473,14 +506,17 @@ export const BeeAgentView: React.FC = () => {
       />
 
       {/* Bee minutes & spending window */}
-      {beeUsage && (
-        <BeeUsageModal
-          open={isUsageModalOpen}
-          onOpenChange={setIsUsageModalOpen}
-          usage={beeUsage}
-          packs={minutePacks}
-        />
-      )}
+      <BeeUsageModal
+        open={isUsageModalOpen}
+        onOpenChange={setIsUsageModalOpen}
+        usage={beeUsage}
+        packs={minutePacks}
+        isLoading={isUsageLoading}
+        isError={isUsageError}
+        onRetry={() => {
+          void refetchUsage();
+        }}
+      />
     </div>
   );
 };

@@ -2567,18 +2567,6 @@ export async function updateBeePayg(req: Request, res: Response) {
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: 'Invalid PAYG settings' });
     }
-    if (parsed.data.enabled) {
-      const org = await prisma.organization.findUnique({
-        where: { id: user.organization_id },
-        select: { stripe_default_payment_method_id: true },
-      });
-      if (!org?.stripe_default_payment_method_id) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Add a payment method before enabling Pay-as-you-go.',
-        });
-      }
-    }
 
     const capCents =
       parsed.data.enabled && parsed.data.capAmount !== null && parsed.data.capAmount !== undefined

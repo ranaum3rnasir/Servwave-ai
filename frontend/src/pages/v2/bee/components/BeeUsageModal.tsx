@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BEE_USAGE_CONFIG,
   BEE_USAGE_COPY,
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Switch } from '@/components/ui/switch';
+import { Skeleton } from '@/components/ui/skeleton';
 import { InfoTip } from './InfoTip';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/ui-kit/components/ui/sonner';
@@ -51,8 +52,11 @@ function readInitialTab(paused: boolean): UsageTabKey {
 interface BeeUsageModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  usage: BeeUsage;
+  usage?: BeeUsage;
   packs: MinutePack[];
+  isLoading?: boolean;
+  isError?: boolean;
+  onRetry?: () => void;
 }
 
 export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
@@ -60,21 +64,24 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   onOpenChange,
   usage,
   packs,
+  isLoading = false,
+  isError = false,
+  onRetry,
 }) => {
   const purchaseMutation = usePurchaseBeePackMutation();
   const setupCardMutation = useSetupBeeCardMutation();
   const portalMutation = useBeeBillingPortalMutation();
   const updatePaygMutation = useUpdateBeePaygMutation();
-  const hasCard = Boolean(usage.paymentMethod?.hasCard);
+  const hasCard = Boolean(usage?.paymentMethod?.hasCard);
   const cardLabel =
-    hasCard && usage.paymentMethod?.last4
+    hasCard && usage?.paymentMethod?.last4
       ? `${(usage.paymentMethod.brand || 'Card').replace(/^./, (c) => c.toUpperCase())} •••• ${usage.paymentMethod.last4}`
       : hasCard
       ? 'Card on file'
       : null;
 
-  const paused = isBeeUsagePaused(usage.status);
-  const canManage = usage.canManage;
+  const paused = usage ? isBeeUsagePaused(usage.status) : false;
+  const canManage = usage?.canManage ?? false;
 
   const [tab, setTab] = useState<UsageTabKey>(() => readInitialTab(paused));
   const [selectedPackId, setSelectedPackId] = useState<string>(
@@ -83,21 +90,35 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   const [confirmingPack, setConfirmingPack] = useState<MinutePack | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const [paygOn, setPaygOn] = useState<boolean>(usage.payg.enabled);
-  const [capAmount, setCapAmount] = useState<number>(usage.payg.capAmount || 50);
+  const [paygOn, setPaygOn] = useState<boolean>(usage?.payg.enabled ?? false);
+  const [capAmount, setCapAmount] = useState<number>(usage?.payg.capAmount || 50);
   const [customInput, setCustomInput] = useState<string>('');
+
+  useEffect(() => {
+    if (!open || !usage) return;
+    setPaygOn(usage.payg.enabled);
+    const initialCap = usage.payg.capAmount || 50;
+    setCapAmount(initialCap);
+    const isPreset = (BEE_USAGE_CONFIG.capOptions as readonly number[]).includes(initialCap);
+    setCustomInput(isPreset ? '' : String(initialCap));
+    if (isBeeUsagePaused(usage.status)) {
+      setTab('payg');
+    }
+  }, [open, usage]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       setConfirmingPack(null);
       setActionError(null);
-      setPaygOn(usage.payg.enabled);
-      const initialCap = usage.payg.capAmount || 50;
-      setCapAmount(initialCap);
-      const isPreset = (BEE_USAGE_CONFIG.capOptions as readonly number[]).includes(initialCap);
-      setCustomInput(isPreset ? '' : String(initialCap));
-      if (paused) {
-        setTab('payg');
+      if (usage) {
+        setPaygOn(usage.payg.enabled);
+        const initialCap = usage.payg.capAmount || 50;
+        setCapAmount(initialCap);
+        const isPreset = (BEE_USAGE_CONFIG.capOptions as readonly number[]).includes(initialCap);
+        setCustomInput(isPreset ? '' : String(initialCap));
+        if (paused) {
+          setTab('payg');
+        }
       }
     }
     onOpenChange(nextOpen);
@@ -116,6 +137,75 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
     }
   };
 
+  const selectedPack = useMemo(
+    () => packs.find((p) => p.id === selectedPackId) || packs[0],
+    [packs, selectedPackId]
+  );
+
+  if (isLoading && !usage) {
+    return (
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogContent className="max-w-[720px] w-full max-sm:h-[100dvh] max-sm:max-w-none max-sm:rounded-none p-0 gap-0 overflow-hidden flex flex-col max-h-[92vh]">
+          <DialogHeader className="px-6 pt-5 pb-0">
+            <DialogTitle className="text-xl font-bold text-text-primary">
+              {BEE_USAGE_COPY.windowTitle}
+            </DialogTitle>
+            <DialogDescription className="text-[13px] text-text-secondary">
+              Loading current billing cycle and minute balance...
+            </DialogDescription>
+          </DialogHeader>
+          <div className="px-6 py-6 space-y-4">
+            <Skeleton className="h-24 w-full rounded-xl" />
+            <div className="flex gap-3">
+              <Skeleton className="h-8 w-28" />
+              <Skeleton className="h-8 w-36" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Skeleton className="h-28 w-full rounded-xl" />
+              <Skeleton className="h-28 w-full rounded-xl" />
+              <Skeleton className="h-28 w-full rounded-xl" />
+            </div>
+          </div>
+          <DialogFooter className="px-6 py-4 border-t border-border flex items-center justify-end">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  if (isError || !usage) {
+    return (
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogContent className="max-w-[720px] w-full max-sm:h-[100dvh] max-sm:max-w-none max-sm:rounded-none p-0 gap-0 overflow-hidden flex flex-col max-h-[92vh]">
+          <DialogHeader className="px-6 pt-5 pb-0">
+            <DialogTitle className="text-xl font-bold text-text-primary">
+              {BEE_USAGE_COPY.windowTitle}
+            </DialogTitle>
+            <DialogDescription className="text-[13px] text-text-secondary">
+              Unable to load usage details right now.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="px-6 py-8 flex flex-col items-start gap-3">
+            <p className="text-sm text-text-secondary m-0">{BEE_USAGE_COPY.loadingError}</p>
+            {onRetry && (
+              <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                {BEE_USAGE_COPY.retry}
+              </Button>
+            )}
+          </div>
+          <DialogFooter className="px-6 py-4 border-t border-border flex items-center justify-end">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   const daysRemaining = Math.max(0, usage.cycle.daysInCycle - usage.cycle.dayOfCycle);
   const calc = computeUsageCalculations(usage);
   const planLeft = calc.planRemaining;
@@ -125,11 +215,6 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
   const planLeftPct = (calc.planRemaining / barScale) * 100;
   const extraUsedPct = (calc.extraUsed / barScale) * 100;
   const extraLeftPct = (calc.extraRemaining / barScale) * 100;
-
-  const selectedPack = useMemo(
-    () => packs.find((p) => p.id === selectedPackId) || packs[0],
-    [packs, selectedPackId]
-  );
 
   const isCustomCap = !(BEE_USAGE_CONFIG.capOptions as readonly number[]).includes(capAmount);
   const capBelowSpent = paygOn && capAmount < usage.payg.spentAmount;
@@ -288,6 +373,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                   Buy extra minutes
                 </h3>
                 <InfoTip
+                  side="bottom"
                   title="Buy extra minutes"
                   text={
                     usage.status === 'at_risk'
@@ -437,7 +523,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                     Payment method
                   </strong>
                   <small className="text-xs text-text-secondary">
-                    {cardLabel || 'No card on file — required to enable Pay-as-you-go'}
+                    {cardLabel || 'No card on file'}
                   </small>
                 </div>
                 {canManage &&
@@ -477,7 +563,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
                   </div>
                   <Switch
                     checked={paygOn}
-                    disabled={!canManage || (!hasCard && !paygOn)}
+                    disabled={!canManage}
                     aria-label={BEE_USAGE_COPY.paygSwitchLabel}
                     onCheckedChange={(checked) => {
                       setPaygOn(checked);
@@ -649,7 +735,7 @@ export const BeeUsageModal: React.FC<BeeUsageModalProps> = ({
             {!canManage
               ? BEE_USAGE_COPY.nonAdminFooter
               : tab === 'payg'
-              ? 'Changes apply right away'
+              ? 'Changes apply when you save'
               : ''}
           </small>
 
